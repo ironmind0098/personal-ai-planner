@@ -31,7 +31,7 @@ export interface AgentRunResult {
   changes: string[];
 }
 
-const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
+const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 const MAX_TOOL_ROUNDS = 8;
 
 function getGenAIClient(): GoogleGenAI {
