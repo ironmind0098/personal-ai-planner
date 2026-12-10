@@ -1,0 +1,16 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: planner-assistant-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: planner_assistant
+    ports:
+      - "5432:5432"
+    volumes:
+      - planner_postgres_data:/var/lib/postgresql/data
+
+volumes:
+  planner_postgres_data:
