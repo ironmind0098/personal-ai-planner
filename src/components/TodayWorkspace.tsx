@@ -8,13 +8,18 @@ import {
   Clock,
   Loader2,
   LogOut,
+  Mic,
   Moon,
   RefreshCw,
   RotateCcw,
   Send,
   Sparkles,
+  Square,
   Sun,
   Target,
+  Volume2,
+  VolumeX,
+  X,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -61,6 +66,7 @@ interface ChatMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
+  isVoice?: boolean;
   changes?: string[];
 }
 
@@ -85,6 +91,26 @@ function formatMinutesFa(minutes: number): string {
   return `${toPersianDigits(hours)} ساعت و ${toPersianDigits(mins)} دقیقه`;
 }
 
+function pickSupportedAudioMimeType(): string | undefined {
+  if (typeof MediaRecorder === "undefined") return undefined;
+  const candidates = [
+    "audio/webm;codecs=opus",
+    "audio/webm",
+    "audio/mp4",
+    "audio/ogg;codecs=opus",
+  ];
+  for (const mime of candidates) {
+    if (MediaRecorder.isTypeSupported(mime)) return mime;
+  }
+  return undefined;
+}
+
+function formatRecordingTimer(seconds: number): string {
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return `${toPersianDigits(m)}:${toPersianDigits(String(s).padStart(2, "0"))}`;
+}
+
 export function TodayWorkspace() {
   const router = useRouter();
   const [today, setToday] = useState<TodayData | null>(null);
@@ -101,6 +127,20 @@ export function TodayWorkspace() {
   ]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+
+  // Voice recording & TTS state
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(
+    null
+  );
+
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const cancelRecordingRef = useRef(false);
+  const timerIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const chatSectionRef = useRef<HTMLElement | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
@@ -139,6 +179,205 @@ export function TodayWorkspace() {
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, sending]);
+
+  useEffect(() => {
+    return () => {
+      if (timerIntervalRef.current) clearInterval(timerIntervalRef.current);
+      mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
+
+  const stopRecordingCleanup = useCallback(() => {
+    if (timerIntervalRef.current) {
+      clearInterval(timerIntervalRef.current);
+      timerIntervalRef.current = null;
+    }
+    mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
+    mediaStreamRef.current = null;
+    mediaRecorderRef.current = null;
+    setIsRecording(false);
+    setRecordingSeconds(0);
+  }, []);
+
+  const sendVoiceBlobToAgent = useCallback(
+    async (audioBlob: Blob, mimeType: string) => {
+      if (audioBlob.size < 500) {
+        setVoiceError("ویس خیلی کوتاه بود؛ لطفاً کمی بیشتر صحبت کنید.");
+        return;
+      }
+
+      const tempUserId = `voice-user-${Date.now()}`;
+      setVoiceError(null);
+      setSending(true);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: tempUserId,
+          role: "user",
+          content: "در حال تبدیل ویس فارسی به متن...",
+          isVoice: true,
+        },
+      ]);
+
+      try {
+        const historyPayload = messages
+          .filter((m) => m.id !== "welcome")
+          .map((m) => ({ role: m.role, content: m.content }));
+
+        const ext = mimeType.includes("mp4")
+          ? "m4a"
+          : mimeType.includes("ogg")
+            ? "ogg"
+            : "webm";
+
+        const formData = new FormData();
+        formData.append(
+          "audio",
+          new File([audioBlob], `voice.${ext}`, { type: mimeType })
+        );
+        formData.append("history", JSON.stringify(historyPayload));
+
+        const res = await fetch("/api/chat/voice", {
+          method: "POST",
+          body: formData,
+        });
+
+        const data = await res.json();
+
+        if (!res.ok) {
+          setMessages((prev) => prev.filter((m) => m.id !== tempUserId));
+          setVoiceError(
+            data.error || "خطا در پردازش ویس. لطفاً دوباره تلاش کنید."
+          );
+          return;
+        }
+
+        setMessages((prev) => [
+          ...prev.map((m) =>
+            m.id === tempUserId
+              ? { ...m, content: data.transcript || "پیام صوتی" }
+              : m
+          ),
+          {
+            id: `ai-${Date.now()}`,
+            role: "assistant",
+            content: data.reply,
+            changes: Array.isArray(data.changes) ? data.changes : [],
+          },
+        ]);
+
+        await fetchToday();
+      } catch {
+        setMessages((prev) => prev.filter((m) => m.id !== tempUserId));
+        setVoiceError("خطای شبکه هنگام ارسال ویس.");
+      } finally {
+        setSending(false);
+      }
+    },
+    [fetchToday, messages]
+  );
+
+  const startVoiceRecording = async () => {
+    if (sending || isRecording) return;
+    setVoiceError(null);
+
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === "undefined"
+    ) {
+      setVoiceError("مرورگر شما از ضبط صدا پشتیبانی نمی‌کند.");
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+      audioChunksRef.current = [];
+      cancelRecordingRef.current = false;
+
+      const mimeType = pickSupportedAudioMimeType();
+      const recorder = new MediaRecorder(stream, {
+        ...(mimeType ? { mimeType } : {}),
+        audioBitsPerSecond: 32000,
+      });
+
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) {
+          audioChunksRef.current.push(event.data);
+        }
+      };
+
+      recorder.onstop = () => {
+        const finalMime = recorder.mimeType || mimeType || "audio/webm";
+        const chunks = [...audioChunksRef.current];
+        const wasCancelled = cancelRecordingRef.current;
+        stopRecordingCleanup();
+
+        if (!wasCancelled && chunks.length > 0) {
+          const blob = new Blob(chunks, { type: finalMime });
+          void sendVoiceBlobToAgent(blob, finalMime);
+        }
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start(250);
+      setIsRecording(true);
+      setRecordingSeconds(0);
+
+      timerIntervalRef.current = setInterval(() => {
+        setRecordingSeconds((prev) => {
+          if (prev >= 119) {
+            recorder.stop();
+            return 120;
+          }
+          return prev + 1;
+        });
+      }, 1000);
+    } catch {
+      stopRecordingCleanup();
+      setVoiceError(
+        "دسترسی میکروفون داده نشد. لطفاً در تنظیمات مرورگر اجازه میکروفون را فعال کنید."
+      );
+    }
+  };
+
+  const stopAndSendVoice = () => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+      cancelRecordingRef.current = false;
+      mediaRecorderRef.current.stop();
+    }
+  };
+
+  const cancelVoiceRecording = () => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+      cancelRecordingRef.current = true;
+      mediaRecorderRef.current.stop();
+    } else {
+      stopRecordingCleanup();
+    }
+  };
+
+  const toggleSpeakMessage = (msgId: string, text: string) => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    if (speakingMessageId === msgId) {
+      window.speechSynthesis.cancel();
+      setSpeakingMessageId(null);
+      return;
+    }
+
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = "fa-IR";
+    utterance.rate = 1;
+    utterance.onend = () => setSpeakingMessageId(null);
+    utterance.onerror = () => setSpeakingMessageId(null);
+    setSpeakingMessageId(msgId);
+    window.speechSynthesis.speak(utterance);
+  };
 
   const handleTaskAction = async (
     taskId: string,
@@ -499,7 +738,7 @@ export function TodayWorkspace() {
               <h2 className="text-sm font-bold">گفت‌وگو با دستیار برنامه‌ریز</h2>
             </div>
             <span className="rounded-full bg-white/15 px-2 py-0.5 text-[10px]">
-              Gemini Flash
+              متن و ویس فارسی
             </span>
           </div>
 
@@ -518,7 +757,35 @@ export function TodayWorkspace() {
                       : "rounded-tl-sm border border-slate-200 bg-white text-slate-800"
                   }`}
                 >
-                  {msg.content}
+                  {msg.isVoice ? (
+                    <span className="mb-1 flex items-center gap-1 text-[10px] text-teal-100">
+                      <Mic className="h-3 w-3" />
+                      <span>پیام صوتی</span>
+                    </span>
+                  ) : null}
+                  <span>{msg.content}</span>
+                  {msg.role === "assistant" && msg.id !== "welcome" ? (
+                    <div className="mt-1.5 flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => toggleSpeakMessage(msg.id, msg.content)}
+                        aria-label="پخش صوتی پاسخ"
+                        className="flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-[10px] text-slate-400 transition hover:bg-slate-100 hover:text-teal-700"
+                      >
+                        {speakingMessageId === msg.id ? (
+                          <>
+                            <VolumeX className="h-3 w-3 text-teal-700" />
+                            <span className="text-teal-700">توقف صدا</span>
+                          </>
+                        ) : (
+                          <>
+                            <Volume2 className="h-3 w-3" />
+                            <span>شنیدن</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
 
                 {msg.changes && msg.changes.length > 0 ? (
@@ -547,30 +814,84 @@ export function TodayWorkspace() {
             <div ref={chatEndRef} />
           </div>
 
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void sendMessageToAgent(input);
-            }}
-            className="flex items-center gap-2 border-t border-slate-200 bg-white p-2.5"
-          >
-            <input
-              type="text"
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              placeholder="پیامتان را بنویسید (مثلاً: ساعت ۱۰ بیدار شدم، ۳ ساعت وقت دارم...)"
-              disabled={sending}
-              className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:bg-white focus:outline-none"
-            />
-            <button
-              type="submit"
-              disabled={sending || !input.trim()}
-              aria-label="ارسال پیام"
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-teal-700 text-white transition hover:bg-teal-800 active:scale-95 disabled:opacity-40"
+          {voiceError ? (
+            <div className="flex items-center justify-between gap-2 border-t border-rose-100 bg-rose-50 px-3 py-2 text-[11px] text-rose-800">
+              <span>{voiceError}</span>
+              <button
+                type="button"
+                onClick={() => setVoiceError(null)}
+                aria-label="بستن خطا"
+                className="text-rose-500 hover:text-rose-700"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ) : null}
+
+          {isRecording ? (
+            <div className="flex items-center justify-between gap-2 border-t border-rose-200 bg-rose-50/70 p-2.5">
+              <div className="flex items-center gap-2 text-xs font-bold text-rose-800">
+                <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-rose-600" />
+                <span>در حال ضبط ویس...</span>
+                <span className="rounded-lg bg-white px-2 py-0.5 text-[11px] text-rose-700">
+                  {formatRecordingTimer(recordingSeconds)}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={cancelVoiceRecording}
+                  className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  <span>لغو</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={stopAndSendVoice}
+                  className="flex items-center gap-1 rounded-xl bg-rose-600 px-3 py-2 text-xs font-bold text-white shadow-xs hover:bg-rose-700 active:scale-95"
+                >
+                  <Square className="h-3 w-3 fill-white" />
+                  <span>ارسال ویس</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void sendMessageToAgent(input);
+              }}
+              className="flex items-center gap-2 border-t border-slate-200 bg-white p-2.5"
             >
-              <Send className="h-4 w-4" />
-            </button>
-          </form>
+              <button
+                type="button"
+                disabled={sending}
+                onClick={() => void startVoiceRecording()}
+                aria-label="ضبط پیام صوتی فارسی"
+                title="ضبط ویس فارسی"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-teal-200 bg-teal-50 text-teal-700 transition hover:bg-teal-100 active:scale-95 disabled:opacity-40"
+              >
+                <Mic className="h-4 w-4" />
+              </button>
+              <input
+                type="text"
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                placeholder="بنویس یا دکمه میکروفون را بزن و صحبت کن..."
+                disabled={sending}
+                className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:bg-white focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={sending || !input.trim()}
+                aria-label="ارسال پیام"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-teal-700 text-white transition hover:bg-teal-800 active:scale-95 disabled:opacity-40"
+              >
+                <Send className="h-4 w-4" />
+              </button>
+            </form>
+          )}
         </section>
       </main>
     </div>
