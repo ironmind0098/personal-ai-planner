@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { BottomNav } from "@/components/BottomNav";
 import { PwaRegister } from "@/components/PwaRegister";
+import { ReminderManager } from "@/components/ReminderManager";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -56,6 +57,7 @@ export default function RootLayout({
       </head>
       <body className="min-h-dvh bg-slate-50 text-slate-900 antialiased selection:bg-teal-100 selection:text-teal-900">
         <PwaRegister />
+        <ReminderManager />
         <div className="mx-auto min-h-dvh max-w-md bg-slate-50 pb-24">
           {children}
         </div>

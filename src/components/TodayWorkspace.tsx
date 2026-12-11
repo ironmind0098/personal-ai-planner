@@ -2,6 +2,7 @@
 
 import {
   AlertCircle,
+  ArrowRight,
   BatteryCharging,
   CalendarClock,
   Check,
@@ -10,6 +11,7 @@ import {
   LogOut,
   Mic,
   Moon,
+  Plus,
   RefreshCw,
   RotateCcw,
   Send,
@@ -17,6 +19,7 @@ import {
   Square,
   Sun,
   Target,
+  Trash2,
   Volume2,
   VolumeX,
   X,
@@ -45,6 +48,7 @@ interface TodayTask {
 
 interface TodayData {
   date: string;
+  tomorrowDate: string;
   currentTime: string;
   tenant: { id: string; name: string } | null;
   user: {
@@ -59,7 +63,10 @@ interface TodayData {
     plannedPendingMinutes: number;
     activeGoalsCount: number;
   };
+  activeGoals: Array<{ id: string; title: string }>;
   tasks: TodayTask[];
+  tomorrowTasks: TodayTask[];
+  chatMessages: ChatMessage[];
 }
 
 interface ChatMessage {
@@ -117,6 +124,17 @@ export function TodayWorkspace() {
   const [loading, setLoading] = useState(true);
   const [dbError, setDbError] = useState<string | null>(null);
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
+  const [dayTab, setDayTab] = useState<"today" | "tomorrow">("today");
+
+  // Quick manual add task state
+  const [showAddTask, setShowAddTask] = useState(false);
+  const [newTaskTitle, setNewTaskTitle] = useState("");
+  const [newTaskMinutes, setNewTaskMinutes] = useState(30);
+  const [newTaskEnergy, setNewTaskEnergy] =
+    useState<TodayTask["energyLevel"]>("medium");
+  const [newTaskStartTime, setNewTaskStartTime] = useState("");
+  const [newTaskGoalId, setNewTaskGoalId] = useState("");
+  const [creatingTask, setCreatingTask] = useState(false);
 
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
@@ -125,6 +143,7 @@ export function TodayWorkspace() {
       content: DEFAULT_AGENT_GREETING,
     },
   ]);
+  const [chatHydrated, setChatHydrated] = useState(false);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
 
@@ -159,12 +178,68 @@ export function TodayWorkspace() {
       }
       setDbError(null);
       setToday(data);
+      if (
+        !chatHydrated &&
+        Array.isArray(data.chatMessages) &&
+        data.chatMessages.length > 0
+      ) {
+        setMessages(data.chatMessages);
+        setChatHydrated(true);
+      } else if (!chatHydrated) {
+        setChatHydrated(true);
+      }
     } catch {
       setDbError("امکان برقراری ارتباط با سرور وجود ندارد.");
     } finally {
       setLoading(false);
     }
-  }, [router]);
+  }, [chatHydrated, router]);
+
+  const handleClearTodayChat = async () => {
+    const res = await fetch("/api/chat", { method: "DELETE" });
+    if (res.ok) {
+      setMessages([
+        {
+          id: "welcome",
+          role: "assistant",
+          content: DEFAULT_AGENT_GREETING,
+        },
+      ]);
+    }
+  };
+
+  const handleQuickCreateTask = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newTaskTitle.trim() || creatingTask) return;
+    setCreatingTask(true);
+    try {
+      const targetDate =
+        dayTab === "tomorrow" ? today?.tomorrowDate : today?.date;
+      const res = await fetch("/api/tasks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: newTaskTitle.trim(),
+          scheduledDate: targetDate,
+          startTime: newTaskStartTime.trim() || null,
+          estimatedMinutes: newTaskMinutes,
+          energyLevel: newTaskEnergy,
+          goalId: newTaskGoalId || null,
+        }),
+      });
+      if (res.ok) {
+        setNewTaskTitle("");
+        setNewTaskStartTime("");
+        setNewTaskMinutes(30);
+        setNewTaskEnergy("medium");
+        setNewTaskGoalId("");
+        setShowAddTask(false);
+        await fetchToday();
+      }
+    } finally {
+      setCreatingTask(false);
+    }
+  };
 
   const handleLogout = async () => {
     await fetch("/api/auth/logout", { method: "POST" });
@@ -381,7 +456,7 @@ export function TodayWorkspace() {
 
   const handleTaskAction = async (
     taskId: string,
-    action: "done" | "postpone_tomorrow" | "pending"
+    action: "done" | "postpone_tomorrow" | "move_today" | "pending"
   ) => {
     setBusyTaskId(taskId);
     try {
@@ -472,6 +547,15 @@ export function TodayWorkspace() {
   const pendingTasks =
     today?.tasks.filter((t) => t.status === "pending") ?? [];
   const doneTasks = today?.tasks.filter((t) => t.status === "done") ?? [];
+  const tomorrowPendingTasks =
+    today?.tomorrowTasks?.filter((t) => t.status !== "done" && t.status !== "dropped") ??
+    [];
+  const tomorrowDoneTasks =
+    today?.tomorrowTasks?.filter((t) => t.status === "done") ?? [];
+
+  const visiblePending =
+    dayTab === "today" ? pendingTasks : tomorrowPendingTasks;
+  const visibleDone = dayTab === "today" ? doneTasks : tomorrowDoneTasks;
 
   return (
     <div className="flex flex-col">
@@ -584,51 +668,161 @@ export function TodayWorkspace() {
           </div>
         ) : null}
 
-        {/* Today's Tasks Section */}
+        {/* Today / Tomorrow Tasks Section */}
         <section className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-extrabold text-slate-900">
-              برنامه امروز
-            </h2>
-            <span className="text-xs text-slate-500">
-              {toPersianDigits(pendingTasks.length)} باقی‌مانده •{" "}
-              {toPersianDigits(doneTasks.length)} انجام‌شده
-            </span>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1 rounded-xl bg-slate-200/70 p-1">
+              <button
+                type="button"
+                onClick={() => setDayTab("today")}
+                className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                  dayTab === "today"
+                    ? "bg-white text-slate-900 shadow-xs"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                امروز ({toPersianDigits(pendingTasks.length)})
+              </button>
+              <button
+                type="button"
+                onClick={() => setDayTab("tomorrow")}
+                className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                  dayTab === "tomorrow"
+                    ? "bg-white text-slate-900 shadow-xs"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                فردا ({toPersianDigits(tomorrowPendingTasks.length)})
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowAddTask((v) => !v)}
+              className="flex items-center gap-1 rounded-xl border border-teal-200 bg-teal-50 px-2.5 py-1.5 text-xs font-bold text-teal-800 transition hover:bg-teal-100 active:scale-95"
+            >
+              {showAddTask ? (
+                <>
+                  <X className="h-3.5 w-3.5" />
+                  <span>بستن</span>
+                </>
+              ) : (
+                <>
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>کار جدید</span>
+                </>
+              )}
+            </button>
           </div>
 
-          {/* Replan Button */}
-          <button
-            type="button"
-            disabled={sending}
-            onClick={() =>
-              triggerQuickPrompt(
-                "برنامه‌ام به هم خورد! لطفاً بدون سرزنش و از همین لحظه، بر اساس ساعت فعلی، زمان باقی‌مانده و انرژیم برنامه امروز رو سبک و واقعی دوباره بچین."
-              )
-            }
-            className="flex w-full items-center justify-center gap-2 rounded-2xl border border-rose-200 bg-rose-50/80 px-4 py-3 text-xs font-bold text-rose-800 transition hover:bg-rose-100/80 active:scale-[0.99] disabled:opacity-50"
-          >
-            <CalendarClock className="h-4 w-4" />
-            <span>برنامه‌ام به هم خورد، دوباره بچین</span>
-          </button>
+          {showAddTask ? (
+            <form
+              onSubmit={handleQuickCreateTask}
+              className="space-y-2.5 rounded-2xl border border-teal-200 bg-white p-3.5 shadow-xs"
+            >
+              <p className="text-xs font-bold text-slate-800">
+                افزودن سریع کار برای {dayTab === "today" ? "امروز" : "فردا"}
+              </p>
+              <input
+                type="text"
+                required
+                value={newTaskTitle}
+                onChange={(e) => setNewTaskTitle(e.target.value)}
+                placeholder="عنوان کار (مثلاً: مرور گزارش فروش)"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs focus:border-teal-600 focus:bg-white focus:outline-none"
+              />
+              <div className="grid grid-cols-3 gap-2">
+                <select
+                  value={newTaskMinutes}
+                  onChange={(e) => setNewTaskMinutes(Number(e.target.value))}
+                  className="rounded-xl border border-slate-200 bg-slate-50 px-2 py-2 text-xs"
+                >
+                  {[15, 30, 45, 60, 90, 120].map((m) => (
+                    <option key={m} value={m}>
+                      {toPersianDigits(m)} دقیقه
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={newTaskEnergy}
+                  onChange={(e) =>
+                    setNewTaskEnergy(e.target.value as TodayTask["energyLevel"])
+                  }
+                  className="rounded-xl border border-slate-200 bg-slate-50 px-2 py-2 text-xs"
+                >
+                  <option value="low">انرژی کم</option>
+                  <option value="medium">انرژی متوسط</option>
+                  <option value="high">انرژی بالا</option>
+                </select>
+                <input
+                  type="time"
+                  value={newTaskStartTime}
+                  onChange={(e) => setNewTaskStartTime(e.target.value)}
+                  className="rounded-xl border border-slate-200 bg-slate-50 px-2 py-2 text-xs"
+                />
+              </div>
+              {today?.activeGoals && today.activeGoals.length > 0 ? (
+                <select
+                  value={newTaskGoalId}
+                  onChange={(e) => setNewTaskGoalId(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs"
+                >
+                  <option value="">بدون اتصال به هدف (اختیاری)</option>
+                  {today.activeGoals.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      هدف: {g.title}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
+              <button
+                type="submit"
+                disabled={creatingTask}
+                className="w-full rounded-xl bg-teal-700 py-2 text-xs font-bold text-white hover:bg-teal-800 disabled:opacity-50"
+              >
+                {creatingTask ? "در حال ثبت..." : "ذخیره کار"}
+              </button>
+            </form>
+          ) : null}
+
+          {/* Replan Button (only on Today tab) */}
+          {dayTab === "today" ? (
+            <button
+              type="button"
+              disabled={sending}
+              onClick={() =>
+                triggerQuickPrompt(
+                  "برنامه‌ام به هم خورد! لطفاً بدون سرزنش و از همین لحظه، بر اساس ساعت فعلی، زمان باقی‌مانده و انرژیم برنامه امروز رو سبک و واقعی دوباره بچین."
+                )
+              }
+              className="flex w-full items-center justify-center gap-2 rounded-2xl border border-rose-200 bg-rose-50/80 px-4 py-3 text-xs font-bold text-rose-800 transition hover:bg-rose-100/80 active:scale-[0.99] disabled:opacity-50"
+            >
+              <CalendarClock className="h-4 w-4" />
+              <span>برنامه‌ام به هم خورد، دوباره بچین</span>
+            </button>
+          ) : null}
 
           {loading ? (
             <div className="flex items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white py-8 text-xs text-slate-500">
               <Loader2 className="h-4 w-4 animate-spin text-teal-700" />
-              <span>در حال دریافت برنامه امروز...</span>
+              <span>در حال دریافت برنامه...</span>
             </div>
-          ) : pendingTasks.length === 0 && doneTasks.length === 0 ? (
+          ) : visiblePending.length === 0 && visibleDone.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-6 text-center">
               <p className="text-sm font-semibold text-slate-700">
-                هنوز کاری برای امروز ثبت نشده است
+                {dayTab === "today"
+                  ? "هنوز کاری برای امروز ثبت نشده است"
+                  : "هنوز کاری برای فردا ثبت نشده است"}
               </p>
               <p className="mt-1 text-xs text-slate-500">
-                دکمه «شروع روز / چک‌این صبح» را بزنید تا دستیار بر اساس انرژی
-                امروزتان برنامه بچیند.
+                {dayTab === "today"
+                  ? "دکمه «کار جدید» یا «شروع روز / چک‌این صبح» را بزنید تا برنامه‌تان چیده شود."
+                  : "کارهایی که به فردا منتقل کنید یا دستی بسازید اینجا نمایش داده می‌شوند."}
               </p>
             </div>
           ) : (
             <div className="space-y-2.5">
-              {pendingTasks.map((task) => {
+              {visiblePending.map((task) => {
                 const isBusy = busyTaskId === task.id;
                 return (
                   <article
@@ -678,28 +872,42 @@ export function TodayWorkspace() {
                         <Check className="h-3.5 w-3.5" />
                         <span>انجام شد ✓</span>
                       </button>
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() =>
-                          void handleTaskAction(task.id, "postpone_tomorrow")
-                        }
-                        className="flex items-center justify-center gap-1 rounded-xl bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700 transition hover:bg-slate-200 active:scale-[0.98] disabled:opacity-50"
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        <span>انتقال به فردا ↻</span>
-                      </button>
+                      {dayTab === "today" ? (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() =>
+                            void handleTaskAction(task.id, "postpone_tomorrow")
+                          }
+                          className="flex items-center justify-center gap-1 rounded-xl bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700 transition hover:bg-slate-200 active:scale-[0.98] disabled:opacity-50"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          <span>انتقال به فردا ↻</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() =>
+                            void handleTaskAction(task.id, "move_today")
+                          }
+                          className="flex items-center justify-center gap-1 rounded-xl bg-teal-50 px-3 py-2 text-xs font-bold text-teal-800 transition hover:bg-teal-100 active:scale-[0.98] disabled:opacity-50"
+                        >
+                          <ArrowRight className="h-3.5 w-3.5" />
+                          <span>انتقال به امروز</span>
+                        </button>
+                      )}
                     </div>
                   </article>
                 );
               })}
 
-              {doneTasks.length > 0 ? (
+              {visibleDone.length > 0 ? (
                 <div className="space-y-1.5 pt-1">
                   <p className="px-1 text-xs font-semibold text-slate-500">
-                    انجام‌شده‌های امروز ({toPersianDigits(doneTasks.length)})
+                    انجام‌شده‌ها ({toPersianDigits(visibleDone.length)})
                   </p>
-                  {doneTasks.map((task) => (
+                  {visibleDone.map((task) => (
                     <div
                       key={task.id}
                       className="flex items-center justify-between gap-2 rounded-xl border border-emerald-100 bg-emerald-50/50 px-3 py-2.5"
@@ -737,9 +945,22 @@ export function TodayWorkspace() {
               <Sparkles className="h-4 w-4 text-teal-200" />
               <h2 className="text-sm font-bold">گفت‌وگو با دستیار برنامه‌ریز</h2>
             </div>
-            <span className="rounded-full bg-white/15 px-2 py-0.5 text-[10px]">
-              متن و ویس فارسی
-            </span>
+            <div className="flex items-center gap-1.5">
+              <span className="rounded-full bg-white/15 px-2 py-0.5 text-[10px]">
+                متن و ویس فارسی
+              </span>
+              {messages.some((m) => m.id !== "welcome") ? (
+                <button
+                  type="button"
+                  onClick={() => void handleClearTodayChat()}
+                  aria-label="پاک کردن گفت‌وگوی امروز"
+                  title="پاک کردن گفت‌وگوی امروز"
+                  className="rounded-lg p-1 text-teal-100 transition hover:bg-white/15 hover:text-white"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              ) : null}
+            </div>
           </div>
 
           <div className="max-h-80 space-y-3 overflow-y-auto bg-slate-50/70 p-3.5">

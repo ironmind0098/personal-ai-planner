@@ -6,7 +6,7 @@ import { getLocalDateString } from "@/lib/ai/tools";
 import { getCurrentAuth } from "@/lib/auth";
 
 const patchTaskSchema = z.object({
-  action: z.enum(["done", "pending", "postpone_tomorrow", "drop"]),
+  action: z.enum(["done", "pending", "postpone_tomorrow", "move_today", "drop"]),
 });
 
 function addOneDay(dateStr: string): string {
@@ -78,8 +78,21 @@ export async function PATCH(
       return NextResponse.json({ task: updated });
     }
 
-    // postpone_tomorrow
     const today = getLocalDateString(auth.user.timezone || "Asia/Tehran");
+
+    if (action === "move_today") {
+      const [updated] = await db
+        .update(tasks)
+        .set({
+          scheduledDate: today,
+          status: "pending",
+        })
+        .where(eq(tasks.id, id))
+        .returning();
+      return NextResponse.json({ task: updated });
+    }
+
+    // postpone_tomorrow
     const tomorrow = addOneDay(today);
 
     const [updated] = await db

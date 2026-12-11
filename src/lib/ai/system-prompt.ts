@@ -13,6 +13,9 @@ export interface SystemPromptParams {
   timezone: string;
   currentDate: string; // YYYY-MM-DD (ISO for DB tools)
   currentTime: string; // HH:MM
+  strictnessLevel?: "gentle" | "balanced" | "firm";
+  peakEnergyHours?: string[];
+  offDays?: string[];
 }
 
 export function buildAgentSystemPrompt(params: SystemPromptParams): string {
@@ -36,6 +39,13 @@ export function buildAgentSystemPrompt(params: SystemPromptParams): string {
     )
     .join("\n");
 
+  const strictnessGuide =
+    params.strictnessLevel === "gentle"
+      ? "بسیار ملایم، آرام و حمایتی (اولویت با کاهش فشار روانی)"
+      : params.strictnessLevel === "firm"
+        ? "جدی، قاطع و نتیجه‌گرا (همچنان بدون سرزنش، اما پیگیر و متمرکز بر عمل)"
+        : "متعادل (همدل و واقع‌بین، همراه با پیگیری منظم)";
+
   return `${basePersona}
 
 ---
@@ -44,6 +54,9 @@ export function buildAgentSystemPrompt(params: SystemPromptParams): string {
 - نام کاربر: ${params.userName ?? "کاربر"}
 - **تاریخ امروز (شمسی)**: ${todayJalaliFull} (${todayJalaliShort})
 - **ساعت فعلی**: ${currentTimeFa} (۲۴ ساعته)
+- **سطح پیگیری انتخابی کاربر**: ${strictnessGuide}
+- **ساعات اوج انرژی کاربر**: ${(params.peakEnergyHours ?? ["09:00-12:00"]).join("، ")}
+- **روزهای استراحت کاربر**: ${(params.offDays ?? ["friday"]).join("، ") || "تعیین نشده"}
 
 ### جدول مرجع ۷ روز آینده (شمسی ↔ دیتابیس)
 ${calendarLookup}

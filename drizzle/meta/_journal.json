@@ -15,6 +15,13 @@
       "when": 1796933644997,
       "tag": "0001_perpetual_boom_boom",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797016989712,
+      "tag": "0002_big_kabuki",
+      "breakpoints": true
     }
   ]
 }

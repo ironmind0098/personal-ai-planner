@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 const SESSION_COOKIE_NAME = "planner_session";
-const PROTECTED_ROUTES = ["/", "/goals", "/memory"];
+const PROTECTED_ROUTES = ["/", "/goals", "/memory", "/settings"];
 const AUTH_ROUTES = ["/login", "/register"];
 
 export function middleware(request: NextRequest) {
@@ -27,5 +27,12 @@ export function middleware(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/", "/goals/:path*", "/memory/:path*", "/login", "/register"],
+  matcher: [
+    "/",
+    "/goals/:path*",
+    "/memory/:path*",
+    "/settings/:path*",
+    "/login",
+    "/register",
+  ],
 };

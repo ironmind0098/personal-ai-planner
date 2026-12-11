@@ -1,8 +1,14 @@
 import { and, asc, desc, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
-import { dailyLogs, db, goals, tasks, tenants } from "@/db";
+import { chatMessages, dailyLogs, db, goals, tasks, tenants } from "@/db";
 import { getLocalDateString, getLocalTimeString } from "@/lib/ai/tools";
 import { getCurrentAuth } from "@/lib/auth";
+
+function addOneDay(dateStr: string): string {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + 1));
+  return dt.toISOString().slice(0, 10);
+}
 
 export async function GET() {
   try {
@@ -28,38 +34,66 @@ export async function GET() {
 
     const timezone = user.timezone || "Asia/Tehran";
     const todayDate = getLocalDateString(timezone);
+    const tomorrowDate = addOneDay(todayDate);
     const currentTime = getLocalTimeString(timezone);
 
-    const [activeGoals, todayTasks, todayLogRows] = await Promise.all([
-      db
-        .select()
-        .from(goals)
-        .where(and(eq(goals.userId, userId), eq(goals.status, "active")))
-        .orderBy(desc(goals.priority), asc(goals.createdAt)),
-      db
-        .select()
-        .from(tasks)
-        .where(and(eq(tasks.userId, userId), eq(tasks.scheduledDate, todayDate)))
-        .orderBy(asc(tasks.startTime), asc(tasks.createdAt)),
-      db
-        .select()
-        .from(dailyLogs)
-        .where(and(eq(dailyLogs.userId, userId), eq(dailyLogs.date, todayDate)))
-        .limit(1),
-    ]);
+    const [activeGoals, todayTasks, tomorrowTasks, todayLogRows, todayChat] =
+      await Promise.all([
+        db
+          .select()
+          .from(goals)
+          .where(and(eq(goals.userId, userId), eq(goals.status, "active")))
+          .orderBy(desc(goals.priority), asc(goals.createdAt)),
+        db
+          .select()
+          .from(tasks)
+          .where(
+            and(eq(tasks.userId, userId), eq(tasks.scheduledDate, todayDate))
+          )
+          .orderBy(asc(tasks.startTime), asc(tasks.createdAt)),
+        db
+          .select()
+          .from(tasks)
+          .where(
+            and(eq(tasks.userId, userId), eq(tasks.scheduledDate, tomorrowDate))
+          )
+          .orderBy(asc(tasks.startTime), asc(tasks.createdAt)),
+        db
+          .select()
+          .from(dailyLogs)
+          .where(
+            and(eq(dailyLogs.userId, userId), eq(dailyLogs.date, todayDate))
+          )
+          .limit(1),
+        db
+          .select()
+          .from(chatMessages)
+          .where(
+            and(
+              eq(chatMessages.userId, userId),
+              eq(chatMessages.date, todayDate)
+            )
+          )
+          .orderBy(asc(chatMessages.createdAt))
+          .limit(60),
+      ]);
 
     const goalMap = new Map(activeGoals.map((g) => [g.id, g.title]));
 
-    const enrichedTasks = todayTasks.map((t) => ({
-      ...t,
-      goalTitle: t.goalId ? (goalMap.get(t.goalId) ?? null) : null,
-    }));
+    const enrich = (list: typeof todayTasks) =>
+      list.map((t) => ({
+        ...t,
+        goalTitle: t.goalId ? (goalMap.get(t.goalId) ?? null) : null,
+      }));
 
-    const plannedPendingMinutes = enrichedTasks
+    const enrichedTodayTasks = enrich(todayTasks);
+    const enrichedTomorrowTasks = enrich(tomorrowTasks);
+
+    const plannedPendingMinutes = enrichedTodayTasks
       .filter((t) => t.status === "pending")
       .reduce((acc, t) => acc + t.estimatedMinutes, 0);
 
-    const doneMinutes = enrichedTasks
+    const doneMinutes = enrichedTodayTasks
       .filter((t) => t.status === "done")
       .reduce((acc, t) => acc + t.estimatedMinutes, 0);
 
@@ -69,6 +103,7 @@ export async function GET() {
 
     return NextResponse.json({
       date: todayDate,
+      tomorrowDate,
       currentTime,
       tenant: tenantRow ?? null,
       user: {
@@ -86,7 +121,16 @@ export async function GET() {
         plannedPendingMinutes,
         activeGoalsCount: activeGoals.length,
       },
-      tasks: enrichedTasks,
+      activeGoals: activeGoals.map((g) => ({ id: g.id, title: g.title })),
+      tasks: enrichedTodayTasks,
+      tomorrowTasks: enrichedTomorrowTasks,
+      chatMessages: todayChat.map((m) => ({
+        id: m.id,
+        role: m.role,
+        content: m.content,
+        isVoice: m.isVoice,
+        changes: m.changes ?? [],
+      })),
     });
   } catch (error) {
     console.error("[GET /api/today] Error:", error);

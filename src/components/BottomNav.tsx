@@ -1,13 +1,14 @@
 "use client";
 
-import { Brain, Compass, Target } from "lucide-react";
+import { Brain, Compass, Settings, Target } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 const navItems = [
   { href: "/", label: "امروز", icon: Compass },
   { href: "/goals", label: "اهداف", icon: Target },
-  { href: "/memory", label: "حافظه و الگوها", icon: Brain },
+  { href: "/memory", label: "حافظه", icon: Brain },
+  { href: "/settings", label: "تنظیمات", icon: Settings },
 ];
 
 export function BottomNav() {
@@ -20,9 +21,9 @@ export function BottomNav() {
   return (
     <nav
       aria-label="منوی اصلی"
-      className="fixed right-0 bottom-0 left-0 z-30 mx-auto max-w-md border-t border-slate-200/90 bg-white/95 px-4 pt-2 pb-[calc(0.65rem+env(safe-area-inset-bottom))] backdrop-blur-md"
+      className="fixed right-0 bottom-0 left-0 z-30 mx-auto max-w-md border-t border-slate-200/90 bg-white/95 px-3 pt-2 pb-[calc(0.65rem+env(safe-area-inset-bottom))] backdrop-blur-md"
     >
-      <ul className="grid grid-cols-3 gap-1 text-center text-[11px] font-medium">
+      <ul className="grid grid-cols-4 gap-1 text-center text-[11px] font-medium">
         {navItems.map((item) => {
           const isActive =
             item.href === "/"

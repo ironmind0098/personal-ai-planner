@@ -1,5 +1,6 @@
 import { relations, sql } from "drizzle-orm";
 import {
+  boolean,
   check,
   date,
   index,
@@ -30,10 +31,18 @@ export interface TenantConfig {
   };
 }
 
+export interface UserReminderSettings {
+  enabled: boolean;
+  morning_time: string; // e.g. "09:00"
+  midday_time: string; // e.g. "14:00"
+  evening_time: string; // e.g. "21:00"
+}
+
 export interface UserPreferences {
   peak_energy_hours: string[]; // e.g. ["09:00-12:00", "16:00-18:00"]
   strictness_level: "gentle" | "balanced" | "firm";
   off_days: string[]; // e.g. ["friday"]
+  reminders?: UserReminderSettings;
 }
 
 // ============================================================================
@@ -65,6 +74,8 @@ export const memoryTypeEnum = pgEnum("memory_type", [
   "decision",
   "weekly_summary",
 ]);
+
+export const chatRoleEnum = pgEnum("chat_role", ["user", "assistant"]);
 
 // ============================================================================
 // Tables
@@ -233,6 +244,34 @@ export const memoryNotes = pgTable(
   ]
 );
 
+export const chatMessages = pgTable(
+  "chat_messages",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    date: date("date").notNull(),
+    role: chatRoleEnum("role").notNull(),
+    content: text("content").notNull(),
+    isVoice: boolean("is_voice").notNull().default(false),
+    changes: jsonb("changes")
+      .$type<string[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("chat_messages_user_date_idx").on(
+      table.userId,
+      table.date,
+      table.createdAt
+    ),
+  ]
+);
+
 // ============================================================================
 // Relations
 // ============================================================================
@@ -250,7 +289,15 @@ export const usersRelations = relations(users, ({ one, many }) => ({
   tasks: many(tasks),
   dailyLogs: many(dailyLogs),
   memoryNotes: many(memoryNotes),
+  chatMessages: many(chatMessages),
   sessions: many(sessions),
+}));
+
+export const chatMessagesRelations = relations(chatMessages, ({ one }) => ({
+  user: one(users, {
+    fields: [chatMessages.userId],
+    references: [users.id],
+  }),
 }));
 
 export const sessionsRelations = relations(sessions, ({ one }) => ({
@@ -321,3 +368,6 @@ export type NewMemoryNote = typeof memoryNotes.$inferInsert;
 
 export type Session = typeof sessions.$inferSelect;
 export type NewSession = typeof sessions.$inferInsert;
+
+export type ChatMessageRow = typeof chatMessages.$inferSelect;
+export type NewChatMessageRow = typeof chatMessages.$inferInsert;

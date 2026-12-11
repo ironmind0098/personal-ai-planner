@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { chatMessages, db } from "@/db";
 import { type ChatMessageInput, runPlannerAgent } from "@/lib/ai/agent";
+import { getLocalDateString } from "@/lib/ai/tools";
 import { transcribePersianAudio } from "@/lib/ai/voice";
 import { getCurrentAuth } from "@/lib/auth";
 
@@ -79,6 +81,26 @@ export async function POST(request: Request) {
       tenantId: auth.tenantId,
       userId: auth.userId,
     });
+
+    const todayDate = getLocalDateString(auth.user.timezone || "Asia/Tehran");
+    await db.insert(chatMessages).values([
+      {
+        userId: auth.userId,
+        date: todayDate,
+        role: "user",
+        content: transcript,
+        isVoice: true,
+        changes: [],
+      },
+      {
+        userId: auth.userId,
+        date: todayDate,
+        role: "assistant",
+        content: result.reply,
+        isVoice: false,
+        changes: result.changes,
+      },
+    ]);
 
     return NextResponse.json({
       transcript,

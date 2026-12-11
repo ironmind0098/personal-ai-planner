@@ -113,6 +113,9 @@ export async function runPlannerAgent(params: {
     timezone,
     currentDate,
     currentTime,
+    strictnessLevel: userRow.preferences?.strictness_level,
+    peakEnergyHours: userRow.preferences?.peak_energy_hours,
+    offDays: userRow.preferences?.off_days,
   });
 
   const ai = getGenAIClient();
