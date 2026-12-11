@@ -15,6 +15,12 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import {
+  formatJalaliFull,
+  formatJalaliShort,
+  formatPersianTime,
+  toPersianDigits,
+} from "@/lib/jalali";
 
 interface MemoryNoteItem {
   id: string;
@@ -198,7 +204,7 @@ export default function MemoryPage() {
             }`}
           >
             <Brain className="h-3.5 w-3.5" />
-            <span>یادداشت‌های حافظه ({notes.length})</span>
+            <span>یادداشت‌های حافظه ({toPersianDigits(notes.length)})</span>
           </button>
           <button
             type="button"
@@ -210,7 +216,7 @@ export default function MemoryPage() {
             }`}
           >
             <CalendarDays className="h-3.5 w-3.5" />
-            <span>لاگ‌های روزانه ({logs.length})</span>
+            <span>لاگ‌های روزانه ({toPersianDigits(logs.length)})</span>
           </button>
         </div>
       </header>
@@ -394,7 +400,10 @@ export default function MemoryPage() {
                             </span>
                             <span className="flex items-center gap-0.5 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-700">
                               <Star className="h-3 w-3 fill-amber-400 text-amber-500" />
-                              {note.importance} از ۵
+                              {toPersianDigits(note.importance)} از ۵
+                            </span>
+                            <span className="text-[10px] text-slate-400">
+                              {formatJalaliShort(new Date(note.createdAt))}
                             </span>
                           </div>
 
@@ -443,25 +452,25 @@ export default function MemoryPage() {
                   key={log.id}
                   className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs"
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-extrabold text-slate-900">
-                      تاریخ {log.date}
+                      {formatJalaliFull(log.date)}
                     </span>
                     <div className="flex items-center gap-1.5 text-[11px] font-semibold">
                       <span className="flex items-center gap-1 rounded-lg bg-teal-50 px-2 py-0.5 text-teal-800">
                         <BatteryCharging className="h-3 w-3" />
-                        انرژی {log.energyScore}/۱۰
+                        انرژی {toPersianDigits(log.energyScore)}/۱۰
                       </span>
                       <span className="flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-0.5 text-slate-700">
                         <Clock className="h-3 w-3" />
-                        {log.availableMinutes} دقیقه
+                        {toPersianDigits(log.availableMinutes)} دقیقه
                       </span>
                     </div>
                   </div>
 
                   {log.wakeUpTime ? (
                     <p className="mt-2 text-[11px] text-slate-500">
-                      ساعت شروع / بیداری: {log.wakeUpTime.slice(0, 5)}
+                      ساعت شروع / بیداری: {formatPersianTime(log.wakeUpTime)}
                     </p>
                   ) : null}
 

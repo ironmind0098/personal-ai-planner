@@ -10,6 +10,13 @@ import {
   tenants,
   users,
 } from "@/db";
+import {
+  formatJalaliFull,
+  formatJalaliShort,
+  formatPersianTime,
+  getUpcomingJalaliDays,
+  toPersianDigits,
+} from "@/lib/jalali";
 
 export interface AgentContext {
   tenantId: string;
@@ -485,7 +492,18 @@ async function handleGetUserContext(
     ok: true,
     data: {
       current_date: targetDate,
+      current_date_jalali: formatJalaliFull(targetDate, effectiveTimezone),
+      current_date_jalali_short: formatJalaliShort(
+        targetDate,
+        effectiveTimezone
+      ),
       current_time: currentTime,
+      current_time_fa: formatPersianTime(currentTime),
+      upcoming_days_jalali: getUpcomingJalaliDays(
+        targetDate,
+        7,
+        effectiveTimezone
+      ),
       tenant: tenantRow ?? null,
       user: {
         id: userRow.id,
@@ -494,7 +512,14 @@ async function handleGetUserContext(
         preferences: userRow.preferences,
       },
       active_goals: activeGoals,
-      today_tasks: todayTasks,
+      today_tasks: todayTasks.map((t) => ({
+        ...t,
+        scheduled_date_jalali: formatJalaliShort(
+          t.scheduledDate,
+          effectiveTimezone
+        ),
+        start_time_fa: formatPersianTime(t.startTime),
+      })),
       today_daily_log: todayLogRows[0] ?? null,
       memory_notes: topMemories,
     },
@@ -750,7 +775,7 @@ async function handleReplanToday(
     );
   }
 
-  const summary = `بازچینی از ساعت ${currentTime}: ${keptForToday.length} کار برای امروز زمان‌بندی شد (${usedMinutes} دقیقه)، ${movedToTomorrow.length} کار به فردا منتقل شد${droppedTasks.length > 0 ? ` و ${droppedTasks.length} کار حذف شد` : ""}.`;
+  const summary = `بازچینی از ساعت ${formatPersianTime(currentTime)}: ${toPersianDigits(keptForToday.length)} کار برای امروز زمان‌بندی شد (${toPersianDigits(usedMinutes)} دقیقه)، ${toPersianDigits(movedToTomorrow.length)} کار به فردا منتقل شد${droppedTasks.length > 0 ? ` و ${toPersianDigits(droppedTasks.length)} کار حذف شد` : ""}.`;
 
   return {
     ok: true,
@@ -856,7 +881,7 @@ async function handleSaveDailyLog(
     return {
       ok: true,
       data: updatedLog,
-      changeSummary: `لاگ روزانه (${targetDate}) به‌روزرسانی شد.`,
+      changeSummary: `لاگ روزانه (${formatJalaliShort(targetDate, ctx.timezone)}) به‌روزرسانی شد.`,
     };
   }
 
@@ -876,7 +901,7 @@ async function handleSaveDailyLog(
   return {
     ok: true,
     data: createdLog,
-    changeSummary: `لاگ روزانه (${targetDate}) ثبت شد.`,
+    changeSummary: `لاگ روزانه (${formatJalaliShort(targetDate, ctx.timezone)}) ثبت شد.`,
   };
 }
 

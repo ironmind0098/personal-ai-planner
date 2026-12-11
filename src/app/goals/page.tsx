@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { formatJalaliDayMonth, toPersianDigits } from "@/lib/jalali";
 
 interface LinkedTask {
   id: string;
@@ -301,7 +302,7 @@ export default function GoalsPage() {
                       </span>
                       <span className="flex items-center gap-0.5 rounded-full bg-orange-50 px-2 py-0.5 text-[10px] font-bold text-orange-700">
                         <Flame className="h-3 w-3" />
-                        اولویت {goal.priority}
+                        اولویت {toPersianDigits(goal.priority)}
                       </span>
                     </div>
                     <h2 className="text-sm font-extrabold text-slate-900">
@@ -323,7 +324,7 @@ export default function GoalsPage() {
                 {/* Linked Tasks */}
                 <div className="mt-3 space-y-1.5">
                   <p className="text-[11px] font-bold text-slate-600">
-                    تسک‌های متصل ({goal.tasks.length})
+                    تسک‌های متصل ({toPersianDigits(goal.tasks.length)})
                   </p>
                   {goal.tasks.length === 0 ? (
                     <p className="text-xs text-slate-400">
@@ -353,7 +354,8 @@ export default function GoalsPage() {
                             </span>
                           </span>
                           <span className="shrink-0 text-[10px] text-slate-400">
-                            {t.estimatedMinutes}د
+                            {formatJalaliDayMonth(t.scheduledDate)} •{" "}
+                            {toPersianDigits(t.estimatedMinutes)}د
                           </span>
                         </li>
                       ))}

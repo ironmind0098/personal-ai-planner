@@ -19,6 +19,11 @@ import {
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { DEFAULT_AGENT_GREETING } from "@/lib/defaults";
+import {
+  formatJalaliFull,
+  formatPersianTime,
+  toPersianDigits,
+} from "@/lib/jalali";
 
 interface TodayTask {
   id: string;
@@ -75,9 +80,9 @@ function formatMinutesFa(minutes: number): string {
   if (minutes <= 0) return "۰ دقیقه";
   const hours = Math.floor(minutes / 60);
   const mins = minutes % 60;
-  if (hours === 0) return `${mins} دقیقه`;
-  if (mins === 0) return `${hours} ساعت`;
-  return `${hours} ساعت و ${mins} دقیقه`;
+  if (hours === 0) return `${toPersianDigits(mins)} دقیقه`;
+  if (mins === 0) return `${toPersianDigits(hours)} ساعت`;
+  return `${toPersianDigits(hours)} ساعت و ${toPersianDigits(mins)} دقیقه`;
 }
 
 export function TodayWorkspace() {
@@ -242,12 +247,15 @@ export function TodayWorkspace() {
             </p>
             <h1 className="text-base font-extrabold text-slate-900">
               نمای امروز
-              {today?.date ? (
-                <span className="mr-2 text-xs font-normal text-slate-500">
-                  ({today.date})
-                </span>
-              ) : null}
             </h1>
+            {today?.date ? (
+              <p className="mt-0.5 text-[11px] font-medium text-slate-500">
+                {formatJalaliFull(today.date, today.user.timezone)}
+                {today.currentTime
+                  ? ` • ساعت ${formatPersianTime(today.currentTime)}`
+                  : ""}
+              </p>
+            ) : null}
           </div>
 
           <div className="flex items-center gap-1.5">
@@ -279,7 +287,7 @@ export function TodayWorkspace() {
               <p className="text-[10px] text-teal-700">سطح انرژی امروز</p>
               <p className="text-xs font-bold text-teal-950">
                 {today?.stats.energyScore != null
-                  ? `${today.stats.energyScore} از ۱۰`
+                  ? `${toPersianDigits(today.stats.energyScore)} از ۱۰`
                   : "ثبت نشده"}
               </p>
             </div>
@@ -344,7 +352,8 @@ export function TodayWorkspace() {
               برنامه امروز
             </h2>
             <span className="text-xs text-slate-500">
-              {pendingTasks.length} باقی‌مانده • {doneTasks.length} انجام‌شده
+              {toPersianDigits(pendingTasks.length)} باقی‌مانده •{" "}
+              {toPersianDigits(doneTasks.length)} انجام‌شده
             </span>
           </div>
 
@@ -402,11 +411,11 @@ export function TodayWorkspace() {
                     <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px] font-medium">
                       {task.startTime ? (
                         <span className="rounded-lg bg-slate-100 px-2 py-0.5 text-slate-700">
-                          ساعت {task.startTime.slice(0, 5)}
+                          ساعت {formatPersianTime(task.startTime)}
                         </span>
                       ) : null}
                       <span className="rounded-lg bg-slate-100 px-2 py-0.5 text-slate-700">
-                        {task.estimatedMinutes} دقیقه
+                        {toPersianDigits(task.estimatedMinutes)} دقیقه
                       </span>
                       <span
                         className={`rounded-lg px-2 py-0.5 ${energyColors[task.energyLevel]}`}
@@ -415,7 +424,7 @@ export function TodayWorkspace() {
                       </span>
                       {task.postponeCount > 0 ? (
                         <span className="rounded-lg bg-amber-100 px-2 py-0.5 text-amber-900">
-                          {task.postponeCount} بار تعویق
+                          {toPersianDigits(task.postponeCount)} بار تعویق
                         </span>
                       ) : null}
                     </div>
@@ -449,7 +458,7 @@ export function TodayWorkspace() {
               {doneTasks.length > 0 ? (
                 <div className="space-y-1.5 pt-1">
                   <p className="px-1 text-xs font-semibold text-slate-500">
-                    انجام‌شده‌های امروز ({doneTasks.length})
+                    انجام‌شده‌های امروز ({toPersianDigits(doneTasks.length)})
                   </p>
                   {doneTasks.map((task) => (
                     <div
