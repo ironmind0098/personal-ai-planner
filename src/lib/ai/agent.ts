@@ -32,7 +32,32 @@ export interface AgentRunResult {
 }
 
 const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+const FALLBACK_GEMINI_MODELS = [
+  "gemini-3.5-flash-lite",
+  "gemini-3.5-flash",
+  "gemini-2.5-flash-lite",
+];
 const MAX_TOOL_ROUNDS = 8;
+const MAX_RETRIES_PER_MODEL = 2;
+
+function isTransientOrModelError(err: unknown): {
+  transient: boolean;
+  notFound: boolean;
+} {
+  const msg = err instanceof Error ? err.message : String(err);
+  const transient =
+    msg.includes("503") ||
+    msg.includes("UNAVAILABLE") ||
+    msg.includes("429") ||
+    msg.includes("RESOURCE_EXHAUSTED") ||
+    msg.includes("high demand");
+  const notFound = msg.includes("404") || msg.includes("NOT_FOUND");
+  return { transient, notFound };
+}
+
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function getGenAIClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -91,7 +116,11 @@ export async function runPlannerAgent(params: {
   });
 
   const ai = getGenAIClient();
-  const model = process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
+  const preferredModel = process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
+  const candidateModels = Array.from(
+    new Set([preferredModel, ...FALLBACK_GEMINI_MODELS])
+  );
+  let activeModel = preferredModel;
 
   const contents: Content[] = params.messages.map((m) => ({
     role: m.role === "user" ? "user" : "model",
@@ -102,15 +131,54 @@ export async function runPlannerAgent(params: {
   const changes: string[] = [];
 
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-    const response = await ai.models.generateContent({
-      model,
-      contents,
-      config: {
-        systemInstruction,
-        temperature: 0.4,
-        tools: [{ functionDeclarations: agentToolDeclarations }],
-      },
-    });
+    let response;
+    let lastError: unknown = null;
+
+    for (const candidateModel of candidateModels) {
+      let succeeded = false;
+      for (let attempt = 0; attempt <= MAX_RETRIES_PER_MODEL; attempt++) {
+        try {
+          response = await ai.models.generateContent({
+            model: candidateModel,
+            contents,
+            config: {
+              systemInstruction,
+              temperature: 0.4,
+              tools: [{ functionDeclarations: agentToolDeclarations }],
+            },
+          });
+          activeModel = candidateModel;
+          succeeded = true;
+          break;
+        } catch (err) {
+          lastError = err;
+          const { transient, notFound } = isTransientOrModelError(err);
+          if (notFound) {
+            break; // Skip immediately to next fallback model
+          }
+          if (transient && attempt < MAX_RETRIES_PER_MODEL) {
+            await sleep(700 * (attempt + 1));
+            continue;
+          }
+          if (!transient) {
+            throw err;
+          }
+        }
+      }
+      if (succeeded) break;
+    }
+
+    if (!response) {
+      const { transient } = isTransientOrModelError(lastError);
+      if (transient) {
+        throw new Error(
+          "سرورهای Gemini در این لحظه بسیار شلوغ هستند (503). لطفاً چند ثانیه صبر کن و دوباره پیام را ارسال کن."
+        );
+      }
+      throw lastError instanceof Error
+        ? lastError
+        : new Error("خطا در دریافت پاسخ از مدل هوش مصنوعی.");
+    }
 
     const candidateContent = response.candidates?.[0]?.content;
     const functionCalls = response.functionCalls;
@@ -122,7 +190,7 @@ export async function runPlannerAgent(params: {
 
       return {
         reply: finalText,
-        model,
+        model: activeModel,
         toolCalls,
         changes,
       };
@@ -185,7 +253,7 @@ export async function runPlannerAgent(params: {
   return {
     reply:
       "تعداد مراحل اجرای ابزارها به سقف مجاز رسید. تغییرات انجام‌شده ذخیره شدند؛ لطفاً پیام بعدی خود را ارسال کنید.",
-    model,
+    model: activeModel,
     toolCalls,
     changes,
   };
