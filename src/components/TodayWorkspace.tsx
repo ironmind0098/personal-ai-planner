@@ -154,6 +154,10 @@ export function TodayWorkspace() {
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(
     null
   );
+  const [loadingTtsId, setLoadingTtsId] = useState<string | null>(null);
+
+  const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
+  const ttsCacheRef = useRef<Map<string, string>>(new Map());
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
@@ -256,12 +260,16 @@ export function TodayWorkspace() {
   }, [messages, sending]);
 
   useEffect(() => {
+    const cache = ttsCacheRef.current;
     return () => {
       if (timerIntervalRef.current) clearInterval(timerIntervalRef.current);
       mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
-      if (typeof window !== "undefined" && "speechSynthesis" in window) {
-        window.speechSynthesis.cancel();
+      if (audioPlayerRef.current) {
+        audioPlayerRef.current.pause();
+        audioPlayerRef.current = null;
       }
+      cache.forEach((url) => URL.revokeObjectURL(url));
+      cache.clear();
     };
   }, []);
 
@@ -436,22 +444,67 @@ export function TodayWorkspace() {
     }
   };
 
-  const toggleSpeakMessage = (msgId: string, text: string) => {
-    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+  const stopAudioPlayback = () => {
+    if (audioPlayerRef.current) {
+      audioPlayerRef.current.pause();
+      audioPlayerRef.current.currentTime = 0;
+      audioPlayerRef.current = null;
+    }
+    setSpeakingMessageId(null);
+  };
+
+  const toggleSpeakMessage = async (msgId: string, text: string) => {
     if (speakingMessageId === msgId) {
-      window.speechSynthesis.cancel();
-      setSpeakingMessageId(null);
+      stopAudioPlayback();
       return;
     }
 
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = "fa-IR";
-    utterance.rate = 1;
-    utterance.onend = () => setSpeakingMessageId(null);
-    utterance.onerror = () => setSpeakingMessageId(null);
-    setSpeakingMessageId(msgId);
-    window.speechSynthesis.speak(utterance);
+    stopAudioPlayback();
+    setVoiceError(null);
+
+    try {
+      let audioUrl = ttsCacheRef.current.get(msgId);
+
+      if (!audioUrl) {
+        setLoadingTtsId(msgId);
+        const res = await fetch("/api/chat/tts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text }),
+        });
+
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          setVoiceError(data.error || "خطا در ساخت صدای فارسی.");
+          return;
+        }
+
+        const blob = await res.blob();
+        audioUrl = URL.createObjectURL(blob);
+        ttsCacheRef.current.set(msgId, audioUrl);
+      }
+
+      const audio = new Audio(audioUrl);
+      audioPlayerRef.current = audio;
+      setSpeakingMessageId(msgId);
+
+      audio.onended = () => {
+        setSpeakingMessageId(null);
+        audioPlayerRef.current = null;
+      };
+      audio.onerror = () => {
+        setSpeakingMessageId(null);
+        audioPlayerRef.current = null;
+        setVoiceError("خطا در پخش فایل صوتی.");
+      };
+
+      await audio.play();
+    } catch {
+      stopAudioPlayback();
+      setVoiceError("امکان پخش صدا در مرورگر فراهم نشد.");
+    } finally {
+      setLoadingTtsId(null);
+    }
   };
 
   const handleTaskAction = async (
@@ -989,11 +1042,17 @@ export function TodayWorkspace() {
                     <div className="mt-1.5 flex justify-end">
                       <button
                         type="button"
-                        onClick={() => toggleSpeakMessage(msg.id, msg.content)}
-                        aria-label="پخش صوتی پاسخ"
-                        className="flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-[10px] text-slate-400 transition hover:bg-slate-100 hover:text-teal-700"
+                        disabled={loadingTtsId === msg.id}
+                        onClick={() => void toggleSpeakMessage(msg.id, msg.content)}
+                        aria-label="پخش صوتی پاسخ به فارسی"
+                        className="flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-[10px] text-slate-400 transition hover:bg-slate-100 hover:text-teal-700 disabled:opacity-60"
                       >
-                        {speakingMessageId === msg.id ? (
+                        {loadingTtsId === msg.id ? (
+                          <>
+                            <Loader2 className="h-3 w-3 animate-spin text-teal-700" />
+                            <span className="text-teal-700">در حال ساخت صدا...</span>
+                          </>
+                        ) : speakingMessageId === msg.id ? (
                           <>
                             <VolumeX className="h-3 w-3 text-teal-700" />
                             <span className="text-teal-700">توقف صدا</span>
