@@ -488,6 +488,72 @@ async function handleGetUserContext(
         .limit(10),
     ]);
 
+  const nowMinutes = parseTimeToMinutes(currentTime);
+
+  const enrichedTodayTasks = todayTasks.map((t) => {
+    const startMin = t.startTime ? parseTimeToMinutes(t.startTime) : null;
+    const endMin =
+      startMin !== null ? startMin + t.estimatedMinutes : null;
+
+    let timeStatus: "upcoming" | "in_progress" | "past_end" | "unscheduled" =
+      "unscheduled";
+    let elapsedMinutes: number | null = null;
+    let minutesUntilStart: number | null = null;
+    let unlikelyFinishedByClock = false;
+    let timeNoteFa: string | null = null;
+
+    if (startMin !== null && endMin !== null) {
+      if (nowMinutes < startMin) {
+        timeStatus = "upcoming";
+        minutesUntilStart = startMin - nowMinutes;
+        if (t.status === "pending") {
+          unlikelyFinishedByClock = true;
+          timeNoteFa = `هنوز زمان شروع این کار (${formatPersianTime(t.startTime)}) نرسیده است (${toPersianDigits(minutesUntilStart)} دقیقه مانده).`;
+        }
+      } else if (nowMinutes < endMin) {
+        timeStatus = "in_progress";
+        elapsedMinutes = nowMinutes - startMin;
+        if (
+          t.status === "pending" &&
+          elapsedMinutes < Math.max(10, t.estimatedMinutes * 0.5)
+        ) {
+          unlikelyFinishedByClock = true;
+          timeNoteFa = `این کار برای ${formatPersianTime(t.startTime)} تا ${formatPersianTime(formatMinutesToTime(endMin))} (${toPersianDigits(t.estimatedMinutes)} دقیقه) است و الان ساعت ${formatPersianTime(currentTime)} است (فقط ${toPersianDigits(elapsedMinutes)} دقیقه از شروع آن گذشته).`;
+        }
+      } else {
+        timeStatus = "past_end";
+      }
+    }
+
+    return {
+      ...t,
+      scheduled_date_jalali: formatJalaliShort(
+        t.scheduledDate,
+        effectiveTimezone
+      ),
+      start_time_fa: formatPersianTime(t.startTime),
+      end_time: endMin !== null ? formatMinutesToTime(endMin) : null,
+      end_time_fa:
+        endMin !== null ? formatPersianTime(formatMinutesToTime(endMin)) : null,
+      time_status: timeStatus,
+      elapsed_minutes: elapsedMinutes,
+      minutes_until_start: minutesUntilStart,
+      unlikely_finished_by_clock: unlikelyFinishedByClock,
+      time_note_fa: timeNoteFa,
+    };
+  });
+
+  const tasksUnlikelyDoneYet = enrichedTodayTasks
+    .filter((t) => t.unlikely_finished_by_clock)
+    .map((t) => ({
+      id: t.id,
+      title: t.title,
+      start_time_fa: t.start_time_fa,
+      end_time_fa: t.end_time_fa,
+      estimated_minutes: t.estimatedMinutes,
+      time_note_fa: t.time_note_fa,
+    }));
+
   return {
     ok: true,
     data: {
@@ -512,14 +578,8 @@ async function handleGetUserContext(
         preferences: userRow.preferences,
       },
       active_goals: activeGoals,
-      today_tasks: todayTasks.map((t) => ({
-        ...t,
-        scheduled_date_jalali: formatJalaliShort(
-          t.scheduledDate,
-          effectiveTimezone
-        ),
-        start_time_fa: formatPersianTime(t.startTime),
-      })),
+      today_tasks: enrichedTodayTasks,
+      tasks_unlikely_done_yet: tasksUnlikelyDoneYet,
       today_daily_log: todayLogRows[0] ?? null,
       memory_notes: topMemories,
     },
