@@ -1,4 +1,4 @@
-import { asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { db, goals, tasks } from "@/db";
@@ -7,6 +7,13 @@ import { getCurrentAuth } from "@/lib/auth";
 const createGoalSchema = z.object({
   title: z.string().min(2, "عنوان هدف باید حداقل ۲ کاراکتر باشد"),
   category: z.string().min(1, "دسته‌بندی الزامی است"),
+  horizon: z.enum(["daily", "weekly", "monthly", "yearly"]).default("monthly"),
+  parentId: z.string().uuid().nullable().optional(),
+  targetDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .nullable()
+    .optional(),
   priority: z.number().int().min(1).max(5),
   whyItMatters: z.string().min(2, "چرایی هدف را بنویسید"),
   status: z.enum(["active", "paused", "completed"]).optional(),
@@ -35,6 +42,17 @@ export async function GET() {
         .orderBy(desc(tasks.scheduledDate), asc(tasks.startTime)),
     ]);
 
+    const goalById = new Map(allGoals.map((g) => [g.id, g]));
+    const childrenCountMap = new Map<string, number>();
+    for (const g of allGoals) {
+      if (g.parentId) {
+        childrenCountMap.set(
+          g.parentId,
+          (childrenCountMap.get(g.parentId) ?? 0) + 1
+        );
+      }
+    }
+
     const tasksByGoal = new Map<string, Array<typeof tasks.$inferSelect>>();
     for (const task of allTasks) {
       if (!task.goalId) continue;
@@ -43,10 +61,16 @@ export async function GET() {
       tasksByGoal.set(task.goalId, list);
     }
 
-    const enriched = allGoals.map((goal) => ({
-      ...goal,
-      tasks: tasksByGoal.get(goal.id) ?? [],
-    }));
+    const enriched = allGoals.map((goal) => {
+      const parent = goal.parentId ? goalById.get(goal.parentId) : undefined;
+      return {
+        ...goal,
+        parentTitle: parent?.title ?? null,
+        parentHorizon: parent?.horizon ?? null,
+        childrenCount: childrenCountMap.get(goal.id) ?? 0,
+        tasks: tasksByGoal.get(goal.id) ?? [],
+      };
+    });
 
     return NextResponse.json({ goals: enriched });
   } catch (error) {
@@ -81,10 +105,28 @@ export async function POST(request: Request) {
       );
     }
 
+    let validParentId: string | null = null;
+    if (parsed.data.parentId) {
+      const [parentRow] = await db
+        .select({ id: goals.id })
+        .from(goals)
+        .where(
+          and(
+            eq(goals.id, parsed.data.parentId),
+            eq(goals.userId, auth.userId)
+          )
+        )
+        .limit(1);
+      validParentId = parentRow?.id ?? null;
+    }
+
     const [created] = await db
       .insert(goals)
       .values({
         userId: auth.userId,
+        parentId: validParentId,
+        horizon: parsed.data.horizon,
+        targetDate: parsed.data.targetDate ?? null,
         title: parsed.data.title.trim(),
         category: parsed.data.category.trim(),
         priority: parsed.data.priority,
@@ -93,7 +135,18 @@ export async function POST(request: Request) {
       })
       .returning();
 
-    return NextResponse.json({ goal: { ...created, tasks: [] } }, { status: 201 });
+    return NextResponse.json(
+      {
+        goal: {
+          ...created,
+          parentTitle: null,
+          parentHorizon: null,
+          childrenCount: 0,
+          tasks: [],
+        },
+      },
+      { status: 201 }
+    );
   } catch (error) {
     console.error("[POST /api/goals] Error:", error);
     return NextResponse.json(

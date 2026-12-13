@@ -2,18 +2,28 @@
 
 import {
   AlertCircle,
+  Calendar,
   CheckCircle2,
   Circle,
+  CornerDownLeft,
   Flame,
   Loader2,
   PauseCircle,
   PlayCircle,
   Plus,
+  Sparkles,
   Target,
   X,
 } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
-import { formatJalaliDayMonth, toPersianDigits } from "@/lib/jalali";
+import {
+  formatJalaliDayMonth,
+  formatJalaliShort,
+  toPersianDigits,
+} from "@/lib/jalali";
+
+type GoalHorizon = "daily" | "weekly" | "monthly" | "yearly";
 
 interface LinkedTask {
   id: string;
@@ -25,6 +35,12 @@ interface LinkedTask {
 
 interface GoalItem {
   id: string;
+  parentId: string | null;
+  parentTitle: string | null;
+  parentHorizon: GoalHorizon | null;
+  childrenCount: number;
+  horizon: GoalHorizon;
+  targetDate: string | null;
   title: string;
   category: string;
   priority: number;
@@ -45,17 +61,52 @@ const statusColors: Record<GoalItem["status"], string> = {
   completed: "bg-emerald-50 text-emerald-800 border-emerald-200",
 };
 
+const horizonLabels: Record<GoalHorizon, string> = {
+  daily: "روزانه",
+  weekly: "هفتگی",
+  monthly: "ماهانه",
+  yearly: "سالانه",
+};
+
+const horizonColors: Record<GoalHorizon, string> = {
+  daily: "bg-sky-50 text-sky-800 border-sky-200",
+  weekly: "bg-indigo-50 text-indigo-800 border-indigo-200",
+  monthly: "bg-purple-50 text-purple-800 border-purple-200",
+  yearly: "bg-rose-50 text-rose-800 border-rose-200",
+};
+
+const nextLowerHorizonLabel: Record<GoalHorizon, string | null> = {
+  yearly: "اهداف ماهانه و هفتگی",
+  monthly: "اهداف هفتگی و روزانه",
+  weekly: "هدف روزانه و تسک‌های اجرایی امروز",
+  daily: null,
+};
+
+const higherHorizonsMap: Record<GoalHorizon, GoalHorizon[]> = {
+  daily: ["weekly", "monthly", "yearly"],
+  weekly: ["monthly", "yearly"],
+  monthly: ["yearly"],
+  yearly: [],
+};
+
 export default function GoalsPage() {
+  const router = useRouter();
   const [goals, setGoals] = useState<GoalItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [filter, setFilter] = useState<"active" | "paused" | "completed" | "all">("active");
+  const [horizonTab, setHorizonTab] = useState<GoalHorizon | "all">("all");
+  const [statusFilter, setStatusFilter] = useState<
+    "active" | "paused" | "completed" | "all"
+  >("active");
 
   const [showForm, setShowForm] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const [title, setTitle] = useState("");
+  const [horizon, setHorizon] = useState<GoalHorizon>("weekly");
+  const [parentId, setParentId] = useState("");
+  const [targetDate, setTargetDate] = useState("");
   const [category, setCategory] = useState("کار و محصول");
   const [priority, setPriority] = useState(4);
   const [whyItMatters, setWhyItMatters] = useState("");
@@ -63,6 +114,10 @@ export default function GoalsPage() {
   const fetchGoals = useCallback(async () => {
     try {
       const res = await fetch("/api/goals", { cache: "no-store" });
+      if (res.status === 401) {
+        router.push("/login");
+        return;
+      }
       const data = await res.json();
       if (!res.ok) {
         setError(data.error || "خطا در دریافت اهداف");
@@ -75,7 +130,7 @@ export default function GoalsPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [router]);
 
   useEffect(() => {
     void fetchGoals();
@@ -91,6 +146,9 @@ export default function GoalsPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           title,
+          horizon,
+          parentId: parentId || null,
+          targetDate: targetDate || null,
           category,
           priority,
           whyItMatters,
@@ -100,6 +158,8 @@ export default function GoalsPage() {
       if (res.ok) {
         setTitle("");
         setWhyItMatters("");
+        setParentId("");
+        setTargetDate("");
         setPriority(4);
         setShowForm(false);
         await fetchGoals();
@@ -128,8 +188,30 @@ export default function GoalsPage() {
     }
   };
 
-  const filteredGoals =
-    filter === "all" ? goals : goals.filter((g) => g.status === filter);
+  const handleBreakdownWithAI = (goal: GoalItem) => {
+    const targetDesc = nextLowerHorizonLabel[goal.horizon];
+    if (!targetDesc) return;
+    const prompt = `لطفاً هدف ${horizonLabels[goal.horizon]} «${goal.title}» (شناسه: ${goal.id}) را به ${targetDesc} بشکن، با parent_id به همین هدف وصل کن و در دیتابیس ثبت کن.`;
+    router.push(`/?prompt=${encodeURIComponent(prompt)}`);
+  };
+
+  const statusFiltered =
+    statusFilter === "all"
+      ? goals
+      : goals.filter((g) => g.status === statusFilter);
+
+  const visibleGoals =
+    horizonTab === "all"
+      ? statusFiltered
+      : statusFiltered.filter((g) => g.horizon === horizonTab);
+
+  const countByHorizon = (h: GoalHorizon) =>
+    statusFiltered.filter((g) => g.horizon === h).length;
+
+  const eligibleParents = goals.filter(
+    (g) =>
+      g.status === "active" && higherHorizonsMap[horizon].includes(g.horizon)
+  );
 
   return (
     <div className="flex flex-col">
@@ -137,7 +219,7 @@ export default function GoalsPage() {
         <div className="flex items-center justify-between">
           <div>
             <p className="text-[11px] font-medium text-teal-700">
-              قطب‌نمای برنامه‌ریزی
+              هرم ۴ لایه برنامه‌ریزی
             </p>
             <h1 className="text-base font-extrabold text-slate-900">
               اهداف و چرایی آن‌ها
@@ -145,7 +227,12 @@ export default function GoalsPage() {
           </div>
           <button
             type="button"
-            onClick={() => setShowForm((v) => !v)}
+            onClick={() => {
+              if (!showForm && horizonTab !== "all") {
+                setHorizon(horizonTab);
+              }
+              setShowForm((v) => !v);
+            }}
             className="flex items-center gap-1 rounded-xl bg-teal-700 px-3 py-2 text-xs font-bold text-white transition hover:bg-teal-800 active:scale-95"
           >
             {showForm ? (
@@ -162,20 +249,47 @@ export default function GoalsPage() {
           </button>
         </div>
 
-        {/* Filter Pills */}
-        <div className="mt-3 flex gap-1.5 overflow-x-auto pb-0.5">
+        {/* 4-Horizon Tabs */}
+        <div className="mt-3 grid grid-cols-5 gap-1 rounded-xl bg-slate-100 p-1 text-center">
+          {(["all", "daily", "weekly", "monthly", "yearly"] as const).map(
+            (tab) => {
+              const count =
+                tab === "all" ? statusFiltered.length : countByHorizon(tab);
+              return (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setHorizonTab(tab)}
+                  className={`rounded-lg py-1.5 text-[11px] font-bold transition ${
+                    horizonTab === tab
+                      ? "bg-white text-teal-800 shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  {tab === "all" ? "همه" : horizonLabels[tab]}
+                  <span className="mr-0.5 text-[10px] opacity-70">
+                    ({toPersianDigits(count)})
+                  </span>
+                </button>
+              );
+            }
+          )}
+        </div>
+
+        {/* Status Filter Pills */}
+        <div className="mt-2 flex gap-1.5 overflow-x-auto pb-0.5">
           {(["active", "paused", "completed", "all"] as const).map((tab) => (
             <button
               key={tab}
               type="button"
-              onClick={() => setFilter(tab)}
-              className={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold transition ${
-                filter === tab
+              onClick={() => setStatusFilter(tab)}
+              className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                statusFilter === tab
                   ? "bg-slate-900 text-white"
-                  : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                  : "bg-slate-100 text-slate-500 hover:bg-slate-200"
               }`}
             >
-              {tab === "all" ? "همه" : statusLabels[tab]}
+              {tab === "all" ? "همه وضعیت‌ها" : statusLabels[tab]}
             </button>
           ))}
         </div>
@@ -195,9 +309,29 @@ export default function GoalsPage() {
             onSubmit={handleCreateGoal}
             className="space-y-3 rounded-2xl border border-teal-200 bg-white p-4 shadow-xs"
           >
-            <h2 className="text-sm font-bold text-slate-900">
-              ثبت هدف بلندمدت جدید
-            </h2>
+            <h2 className="text-sm font-bold text-slate-900">ثبت هدف جدید</h2>
+
+            {/* Horizon selector */}
+            <div className="grid grid-cols-4 gap-1.5">
+              {(["daily", "weekly", "monthly", "yearly"] as const).map((h) => (
+                <button
+                  key={h}
+                  type="button"
+                  onClick={() => {
+                    setHorizon(h);
+                    setParentId("");
+                  }}
+                  className={`rounded-xl border py-2 text-xs font-bold transition ${
+                    horizon === h
+                      ? "border-teal-600 bg-teal-50 text-teal-900"
+                      : "border-slate-200 bg-slate-50 text-slate-600"
+                  }`}
+                >
+                  {horizonLabels[h]}
+                </button>
+              ))}
+            </div>
+
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-700">
                 عنوان هدف
@@ -207,10 +341,30 @@ export default function GoalsPage() {
                 required
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="مثلاً: انتشار نسخه اولیه محصول"
+                placeholder="مثلاً: انتشار نسخه اول و جذب ۱۰ کاربر"
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs focus:border-teal-600 focus:bg-white focus:outline-none"
               />
             </div>
+
+            {eligibleParents.length > 0 ? (
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">
+                  زیرمجموعه هدف سطح بالاتر (اختیاری)
+                </label>
+                <select
+                  value={parentId}
+                  onChange={(e) => setParentId(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs focus:border-teal-600 focus:bg-white focus:outline-none"
+                >
+                  <option value="">مستقل (بدون هدف والد)</option>
+                  {eligibleParents.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      [{horizonLabels[p.horizon]}] {p.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : null}
 
             <div className="grid grid-cols-2 gap-2.5">
               <div>
@@ -236,11 +390,23 @@ export default function GoalsPage() {
                 >
                   {[5, 4, 3, 2, 1].map((p) => (
                     <option key={p} value={p}>
-                      اولویت {p} از ۵
+                      اولویت {toPersianDigits(p)} از ۵
                     </option>
                   ))}
                 </select>
               </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-700">
+                تاریخ هدف / ددلاین (اختیاری)
+              </label>
+              <input
+                type="date"
+                value={targetDate}
+                onChange={(e) => setTargetDate(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs focus:border-teal-600 focus:bg-white focus:outline-none"
+              />
             </div>
 
             <div>
@@ -272,42 +438,73 @@ export default function GoalsPage() {
             <Loader2 className="h-4 w-4 animate-spin text-teal-700" />
             <span>در حال بارگذاری اهداف...</span>
           </div>
-        ) : filteredGoals.length === 0 ? (
+        ) : visibleGoals.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center">
             <Target className="mx-auto h-7 w-7 text-slate-300" />
             <p className="mt-2 text-sm font-semibold text-slate-700">
-              هدفی در این دسته وجود ندارد
+              هدفی در این بخش وجود ندارد
             </p>
             <p className="mt-1 text-xs text-slate-500">
-              از دکمه «هدف جدید» بالا برای تعریف هدف و چرایی آن استفاده کنید.
+              دکمه «هدف جدید» را بزن یا با ویس به دستیار بگو هدفت را ثبت کند.
             </p>
           </div>
         ) : (
           <div className="space-y-3">
-            {filteredGoals.map((goal) => (
+            {visibleGoals.map((goal) => (
               <article
                 key={goal.id}
                 className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs"
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span
-                        className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${statusColors[goal.status]}`}
-                      >
-                        {statusLabels[goal.status]}
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span
+                      className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${horizonColors[goal.horizon]}`}
+                    >
+                      هدف {horizonLabels[goal.horizon]}
+                    </span>
+                    <span
+                      className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${statusColors[goal.status]}`}
+                    >
+                      {statusLabels[goal.status]}
+                    </span>
+                    <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
+                      {goal.category}
+                    </span>
+                    <span className="flex items-center gap-0.5 rounded-full bg-orange-50 px-2 py-0.5 text-[10px] font-bold text-orange-700">
+                      <Flame className="h-3 w-3" />
+                      اولویت {toPersianDigits(goal.priority)}
+                    </span>
+                  </div>
+
+                  <h2 className="text-sm font-extrabold text-slate-900">
+                    {goal.title}
+                  </h2>
+
+                  {goal.parentTitle ? (
+                    <p className="flex items-center gap-1 text-[11px] font-medium text-indigo-700">
+                      <CornerDownLeft className="h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        زیرمجموعه هدف{" "}
+                        {goal.parentHorizon
+                          ? horizonLabels[goal.parentHorizon]
+                          : ""}
+                        : {goal.parentTitle}
                       </span>
-                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
-                        {goal.category}
+                    </p>
+                  ) : null}
+
+                  <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-500">
+                    {goal.targetDate ? (
+                      <span className="flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-0.5">
+                        <Calendar className="h-3 w-3" />
+                        مهلت: {formatJalaliShort(goal.targetDate)}
                       </span>
-                      <span className="flex items-center gap-0.5 rounded-full bg-orange-50 px-2 py-0.5 text-[10px] font-bold text-orange-700">
-                        <Flame className="h-3 w-3" />
-                        اولویت {toPersianDigits(goal.priority)}
+                    ) : null}
+                    {goal.childrenCount > 0 ? (
+                      <span className="rounded-lg bg-teal-50 px-2 py-0.5 font-semibold text-teal-800">
+                        {toPersianDigits(goal.childrenCount)} زیرهدف متصل
                       </span>
-                    </div>
-                    <h2 className="text-sm font-extrabold text-slate-900">
-                      {goal.title}
-                    </h2>
+                    ) : null}
                   </div>
                 </div>
 
@@ -320,6 +517,21 @@ export default function GoalsPage() {
                     {goal.whyItMatters}
                   </p>
                 </div>
+
+                {/* AI Breakdown CTA for yearly/monthly/weekly active goals */}
+                {goal.status === "active" &&
+                nextLowerHorizonLabel[goal.horizon] ? (
+                  <button
+                    type="button"
+                    onClick={() => handleBreakdownWithAI(goal)}
+                    className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 py-2 text-[11px] font-bold text-indigo-800 transition hover:bg-indigo-100 active:scale-[0.99]"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span>
+                      بشکنش به {nextLowerHorizonLabel[goal.horizon]} با دستیار
+                    </span>
+                  </button>
+                ) : null}
 
                 {/* Linked Tasks */}
                 <div className="mt-3 space-y-1.5">

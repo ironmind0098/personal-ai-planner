@@ -7,6 +7,13 @@ import { getCurrentAuth } from "@/lib/auth";
 const patchGoalSchema = z.object({
   title: z.string().min(2).optional(),
   category: z.string().min(1).optional(),
+  horizon: z.enum(["daily", "weekly", "monthly", "yearly"]).optional(),
+  parentId: z.string().uuid().nullable().optional(),
+  targetDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .nullable()
+    .optional(),
   priority: z.number().int().min(1).max(5).optional(),
   whyItMatters: z.string().min(2).optional(),
   status: z.enum(["active", "paused", "completed"]).optional(),
@@ -44,6 +51,15 @@ export async function PATCH(
           : {}),
         ...(parsed.data.category !== undefined
           ? { category: parsed.data.category.trim() }
+          : {}),
+        ...(parsed.data.horizon !== undefined
+          ? { horizon: parsed.data.horizon }
+          : {}),
+        ...(parsed.data.parentId !== undefined
+          ? { parentId: parsed.data.parentId === id ? null : parsed.data.parentId }
+          : {}),
+        ...(parsed.data.targetDate !== undefined
+          ? { targetDate: parsed.data.targetDate }
           : {}),
         ...(parsed.data.priority !== undefined
           ? { priority: parsed.data.priority }

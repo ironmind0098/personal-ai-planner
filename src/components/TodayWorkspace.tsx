@@ -167,6 +167,7 @@ export function TodayWorkspace() {
 
   const chatSectionRef = useRef<HTMLElement | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const handledQueryPromptRef = useRef(false);
 
   const fetchToday = useCallback(async () => {
     try {
@@ -254,6 +255,25 @@ export function TodayWorkspace() {
   useEffect(() => {
     void fetchToday();
   }, [fetchToday]);
+
+  useEffect(() => {
+    if (
+      !chatHydrated ||
+      handledQueryPromptRef.current ||
+      typeof window === "undefined"
+    ) {
+      return;
+    }
+    const params = new URLSearchParams(window.location.search);
+    const promptParam = params.get("prompt");
+    if (promptParam && promptParam.trim()) {
+      handledQueryPromptRef.current = true;
+      window.history.replaceState({}, "", "/");
+      chatSectionRef.current?.scrollIntoView({ behavior: "smooth" });
+      void sendMessageToAgent(promptParam.trim());
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chatHydrated]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });

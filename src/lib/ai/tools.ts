@@ -228,13 +228,24 @@ export const agentToolDeclarations: FunctionDeclaration[] = [
   },
   {
     name: "upsert_goal",
-    description: "ساخت هدف بلندمدت جدید یا ویرایش هدف موجود و چرایی آن.",
+    description:
+      "ساخت هدف جدید (روزانه، هفتگی، ماهانه یا سالانه) یا ویرایش هدف موجود و چرایی آن. اهداف کوچک‌تر را می‌توان با parent_id به هدف سطح بالاتر متصل کرد.",
     parameters: {
       type: Type.OBJECT,
       properties: {
         id: {
           type: Type.STRING,
           description: "شناسه UUID هدف برای ویرایش (در صورت نبود، هدف جدید ساخته می‌شود).",
+        },
+        parent_id: {
+          type: Type.STRING,
+          description:
+            "شناسه UUID هدف سطح بالاتر (مثلاً هدف ماهانه برای یک هدف هفتگی، یا هدف سالانه برای یک هدف ماهانه).",
+        },
+        horizon: {
+          type: Type.STRING,
+          enum: ["daily", "weekly", "monthly", "yearly"],
+          description: "افق زمانی هدف: روزانه (daily)، هفتگی (weekly)، ماهانه (monthly) یا سالانه (yearly).",
         },
         title: {
           type: Type.STRING,
@@ -251,6 +262,10 @@ export const agentToolDeclarations: FunctionDeclaration[] = [
         why_it_matters: {
           type: Type.STRING,
           description: "چرایی و انگیزه عمیق پشت این هدف.",
+        },
+        target_date: {
+          type: Type.STRING,
+          description: "تاریخ ددلاین هدف با فرمت YYYY-MM-DD (اختیاری).",
         },
         status: {
           type: Type.STRING,
@@ -360,10 +375,13 @@ const replanTodaySchema = z.object({
 
 const upsertGoalSchema = z.object({
   id: z.string().uuid().optional(),
+  parent_id: z.string().uuid().nullable().optional(),
+  horizon: z.enum(["daily", "weekly", "monthly", "yearly"]).optional(),
   title: z.string().min(1),
   category: z.string().min(1),
   priority: z.number().int().min(1).max(5),
   why_it_matters: z.string().min(1),
+  target_date: z.string().regex(dateRegex).nullable().optional(),
   status: z.enum(["active", "paused", "completed"]).optional(),
 });
 
@@ -554,6 +572,23 @@ async function handleGetUserContext(
       time_note_fa: t.time_note_fa,
     }));
 
+  const goalTitleMap = new Map(activeGoals.map((g) => [g.id, g.title]));
+
+  const enrichedGoals = activeGoals.map((g) => ({
+    ...g,
+    parent_title: g.parentId ? (goalTitleMap.get(g.parentId) ?? null) : null,
+    target_date_jalali: g.targetDate
+      ? formatJalaliShort(g.targetDate, effectiveTimezone)
+      : null,
+  }));
+
+  const goalsByHorizon = {
+    daily: enrichedGoals.filter((g) => g.horizon === "daily"),
+    weekly: enrichedGoals.filter((g) => g.horizon === "weekly"),
+    monthly: enrichedGoals.filter((g) => g.horizon === "monthly"),
+    yearly: enrichedGoals.filter((g) => g.horizon === "yearly"),
+  };
+
   return {
     ok: true,
     data: {
@@ -577,7 +612,8 @@ async function handleGetUserContext(
         timezone: effectiveTimezone,
         preferences: userRow.preferences,
       },
-      active_goals: activeGoals,
+      goals_by_horizon: goalsByHorizon,
+      active_goals: enrichedGoals,
       today_tasks: enrichedTodayTasks,
       tasks_unlikely_done_yet: tasksUnlikelyDoneYet,
       today_daily_log: todayLogRows[0] ?? null,
@@ -708,14 +744,21 @@ async function handleReplanToday(
     .map((t) => t.goalId)
     .filter((id): id is string => Boolean(id));
 
-  const goalPriorityMap = new Map<string, number>();
+  const goalMetaMap = new Map<
+    string,
+    { priority: number; horizon: "daily" | "weekly" | "monthly" | "yearly" }
+  >();
   if (goalIds.length > 0) {
     const linkedGoals = await db
-      .select({ id: goals.id, priority: goals.priority })
+      .select({
+        id: goals.id,
+        priority: goals.priority,
+        horizon: goals.horizon,
+      })
       .from(goals)
       .where(and(eq(goals.userId, ctx.userId), inArray(goals.id, goalIds)));
     for (const g of linkedGoals) {
-      goalPriorityMap.set(g.id, g.priority);
+      goalMetaMap.set(g.id, { priority: g.priority, horizon: g.horizon });
     }
   }
 
@@ -756,17 +799,28 @@ async function handleReplanToday(
     return 0;
   };
 
+  const horizonBonusMap: Record<
+    "daily" | "weekly" | "monthly" | "yearly",
+    number
+  > = {
+    daily: 25,
+    weekly: 15,
+    monthly: 8,
+    yearly: 4,
+  };
+
   const scored = candidateTasks
     .map((task) => {
       const keepBonus = keepSet.has(task.id) ? 100 : 0;
-      const goalPriority = task.goalId
-        ? (goalPriorityMap.get(task.goalId) ?? 3)
-        : 2;
+      const goalMeta = task.goalId ? goalMetaMap.get(task.goalId) : undefined;
+      const goalPriority = goalMeta?.priority ?? 2;
+      const horizonBonus = goalMeta ? horizonBonusMap[goalMeta.horizon] : 0;
       const eBonus = energyMatchBonus(task.energyLevel, effectiveEnergy);
       const postponeBonus = Math.min(task.postponeCount * 3, 12);
       return {
         task,
-        score: keepBonus + goalPriority * 10 + eBonus + postponeBonus,
+        score:
+          keepBonus + goalPriority * 10 + horizonBonus + eBonus + postponeBonus,
       };
     })
     .sort((a, b) => b.score - a.score);
@@ -859,6 +913,29 @@ async function handleUpsertGoal(
 ): Promise<ToolExecutionResult> {
   const args = upsertGoalSchema.parse(rawArgs);
 
+  const horizonLabelsFa: Record<
+    "daily" | "weekly" | "monthly" | "yearly",
+    string
+  > = {
+    daily: "روزانه",
+    weekly: "هفتگی",
+    monthly: "ماهانه",
+    yearly: "سالانه",
+  };
+
+  // Validate parent_id belongs to the same user if provided
+  let validParentId: string | null | undefined = args.parent_id;
+  if (args.parent_id) {
+    const [parentRow] = await db
+      .select({ id: goals.id })
+      .from(goals)
+      .where(and(eq(goals.id, args.parent_id), eq(goals.userId, ctx.userId)))
+      .limit(1);
+    if (!parentRow) {
+      validParentId = null;
+    }
+  }
+
   if (args.id) {
     const [updatedGoal] = await db
       .update(goals)
@@ -867,6 +944,11 @@ async function handleUpsertGoal(
         category: args.category,
         priority: args.priority,
         whyItMatters: args.why_it_matters,
+        ...(args.horizon ? { horizon: args.horizon } : {}),
+        ...(validParentId !== undefined ? { parentId: validParentId } : {}),
+        ...(args.target_date !== undefined
+          ? { targetDate: args.target_date }
+          : {}),
         ...(args.status ? { status: args.status } : {}),
       })
       .where(and(eq(goals.id, args.id), eq(goals.userId, ctx.userId)))
@@ -879,7 +961,7 @@ async function handleUpsertGoal(
     return {
       ok: true,
       data: updatedGoal,
-      changeSummary: `هدف «${updatedGoal.title}» به‌روزرسانی شد.`,
+      changeSummary: `هدف ${horizonLabelsFa[updatedGoal.horizon]} «${updatedGoal.title}» به‌روزرسانی شد.`,
     };
   }
 
@@ -887,10 +969,13 @@ async function handleUpsertGoal(
     .insert(goals)
     .values({
       userId: ctx.userId,
+      parentId: validParentId ?? null,
+      horizon: args.horizon ?? "monthly",
       title: args.title,
       category: args.category,
       priority: args.priority,
       whyItMatters: args.why_it_matters,
+      targetDate: args.target_date ?? null,
       status: args.status ?? "active",
     })
     .returning();
@@ -898,7 +983,7 @@ async function handleUpsertGoal(
   return {
     ok: true,
     data: createdGoal,
-    changeSummary: `هدف جدید «${createdGoal.title}» ثبت شد.`,
+    changeSummary: `هدف ${horizonLabelsFa[createdGoal.horizon]} جدید «${createdGoal.title}» ثبت شد.`,
   };
 }
 

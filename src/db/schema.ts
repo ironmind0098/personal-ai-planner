@@ -1,5 +1,6 @@
 import { relations, sql } from "drizzle-orm";
 import {
+  type AnyPgColumn,
   boolean,
   check,
   date,
@@ -53,6 +54,13 @@ export const goalStatusEnum = pgEnum("goal_status", [
   "active",
   "paused",
   "completed",
+]);
+
+export const goalHorizonEnum = pgEnum("goal_horizon", [
+  "daily",
+  "weekly",
+  "monthly",
+  "yearly",
 ]);
 
 export const energyLevelEnum = pgEnum("energy_level", [
@@ -150,10 +158,15 @@ export const goals = pgTable(
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    parentId: uuid("parent_id").references((): AnyPgColumn => goals.id, {
+      onDelete: "set null",
+    }),
+    horizon: goalHorizonEnum("horizon").notNull().default("monthly"),
     title: text("title").notNull(),
     category: text("category").notNull(),
     priority: smallint("priority").notNull().default(3),
     whyItMatters: text("why_it_matters").notNull(),
+    targetDate: date("target_date"),
     status: goalStatusEnum("status").notNull().default("active"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
@@ -161,6 +174,7 @@ export const goals = pgTable(
   },
   (table) => [
     index("goals_user_id_status_idx").on(table.userId, table.status),
+    index("goals_user_horizon_idx").on(table.userId, table.horizon, table.status),
     check("goals_priority_range", sql`${table.priority} BETWEEN 1 AND 5`),
   ]
 );
@@ -315,6 +329,14 @@ export const goalsRelations = relations(goals, ({ one, many }) => ({
   user: one(users, {
     fields: [goals.userId],
     references: [users.id],
+  }),
+  parent: one(goals, {
+    fields: [goals.parentId],
+    references: [goals.id],
+    relationName: "goal_hierarchy",
+  }),
+  children: many(goals, {
+    relationName: "goal_hierarchy",
   }),
   tasks: many(tasks),
 }));
