@@ -81,6 +81,7 @@ export default function SettingsPage() {
   const [personaPrompt, setPersonaPrompt] = useState("");
   const [showPersona, setShowPersona] = useState(false);
   const [notifStatus, setNotifStatus] = useState<string>("");
+  const [isIosBrowserTab, setIsIosBrowserTab] = useState(false);
 
   const fetchSettings = useCallback(async () => {
     try {
@@ -112,8 +113,18 @@ export default function SettingsPage() {
 
   useEffect(() => {
     void fetchSettings();
-    if (typeof window !== "undefined" && "Notification" in window) {
-      setNotifStatus(Notification.permission);
+    if (typeof window !== "undefined") {
+      const ua = navigator.userAgent || "";
+      const isIos = /iPhone|iPad|iPod/i.test(ua);
+      const isStandalone =
+        window.matchMedia?.("(display-mode: standalone)").matches ||
+        (navigator as Navigator & { standalone?: boolean }).standalone === true;
+      if (isIos && !isStandalone) {
+        setIsIosBrowserTab(true);
+      }
+      if ("Notification" in window) {
+        setNotifStatus(Notification.permission);
+      }
     }
   }, [fetchSettings]);
 
@@ -130,6 +141,12 @@ export default function SettingsPage() {
   };
 
   const handleToggleReminders = async (enabled: boolean) => {
+    if (enabled && isIosBrowserTab) {
+      setError(
+        "در آیفون، نوتیفیکیشن فقط پس از نصب روی صفحه اصلی (Safari ← دکمه Share ← Add to Home Screen) و باز کردن اپ از آیکون صفحه اصلی فعال می‌شود."
+      );
+      return;
+    }
     if (enabled && typeof window !== "undefined" && "Notification" in window) {
       if (Notification.permission === "default") {
         const perm = await Notification.requestPermission();
@@ -152,6 +169,12 @@ export default function SettingsPage() {
   };
 
   const handleTestNotification = async () => {
+    if (isIosBrowserTab) {
+      setError(
+        "در آیفون، اپل نوتیفیکیشن را در تب مرورگر مسدود می‌کند. سایت را در Safari باز کن ← Share ← Add to Home Screen بزن، سپس از آیکون صفحه اصلی بازش کن و دوباره تست کن."
+      );
+      return;
+    }
     if (typeof window === "undefined" || !("Notification" in window)) {
       setError("مرورگر شما از نوتیفیکیشن پشتیبانی نمی‌کند.");
       return;
@@ -397,6 +420,16 @@ export default function SettingsPage() {
                 شب ارسال می‌شود.
                 {notifStatus === "granted" ? " (مجوز مرورگر فعال است ✓)" : ""}
               </p>
+
+              {isIosBrowserTab ? (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-[11px] leading-5 text-amber-900">
+                  <strong>نکته مخصوص آیفون:</strong> برای فعال شدن نوتیفیکیشن
+                  روی iOS، سایت را در <strong>Safari</strong> باز کن ← دکمه{" "}
+                  <strong>Share</strong> را بزن ←{" "}
+                  <strong>Add to Home Screen</strong> را انتخاب کن و اپ را از
+                  آیکون صفحه اصلی باز کن.
+                </div>
+              ) : null}
 
               <div className="grid grid-cols-3 gap-2">
                 <div>
