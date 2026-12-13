@@ -913,6 +913,16 @@ async function handleUpsertGoal(
 ): Promise<ToolExecutionResult> {
   const args = upsertGoalSchema.parse(rawArgs);
 
+  if (args.target_date) {
+    const today = getLocalDateString(ctx.timezone);
+    if (args.target_date < today) {
+      return {
+        ok: false,
+        error: "تاریخ هدف نمی‌تواند قبل از امروز باشد.",
+      };
+    }
+  }
+
   const horizonLabelsFa: Record<
     "daily" | "weekly" | "monthly" | "yearly",
     string

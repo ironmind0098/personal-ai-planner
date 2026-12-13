@@ -16,6 +16,7 @@ interface JalaliDatePickerProps {
   value: string; // YYYY-MM-DD (ISO) or ""
   onChange: (isoDate: string) => void;
   placeholder?: string;
+  disablePast?: boolean;
 }
 
 const WEEKDAY_HEADERS = ["ش", "ی", "د", "س", "چ", "پ", "ج"];
@@ -37,6 +38,7 @@ export function JalaliDatePicker({
   value,
   onChange,
   placeholder = "انتخاب تاریخ شمسی (اختیاری)",
+  disablePast = true,
 }: JalaliDatePickerProps) {
   const todayIso = useMemo(() => getTodayIso(), []);
   const todayJ = useMemo(() => gregorianIsoToJalali(todayIso), [todayIso]);
@@ -53,7 +55,12 @@ export function JalaliDatePicker({
   const daysInMonth = getJalaliMonthLength(viewYear, viewMonth);
   const firstWeekdayOffset = getJalaliWeekdayIndex(viewYear, viewMonth, 1);
 
+  const isAtOrBeforeCurrentMonth =
+    viewYear < todayJ.jy ||
+    (viewYear === todayJ.jy && viewMonth <= todayJ.jm);
+
   const goPrevMonth = () => {
+    if (disablePast && isAtOrBeforeCurrentMonth) return;
     if (viewMonth === 1) {
       setViewMonth(12);
       setViewYear((y) => y - 1);
@@ -141,8 +148,9 @@ export function JalaliDatePicker({
             <button
               type="button"
               onClick={goPrevMonth}
+              disabled={disablePast && isAtOrBeforeCurrentMonth}
               aria-label="ماه قبل"
-              className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100"
+              className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-30"
             >
               <ChevronRight className="h-4 w-4" />
             </button>
@@ -175,6 +183,8 @@ export function JalaliDatePicker({
             ))}
             {Array.from({ length: daysInMonth }).map((_, idx) => {
               const day = idx + 1;
+              const cellIso = jalaliToGregorianIso(viewYear, viewMonth, day);
+              const isPast = disablePast && cellIso < todayIso;
               const isToday =
                 viewYear === todayJ.jy &&
                 viewMonth === todayJ.jm &&
@@ -189,13 +199,16 @@ export function JalaliDatePicker({
                 <button
                   key={day}
                   type="button"
+                  disabled={isPast}
                   onClick={() => selectDay(day)}
                   className={`flex h-8 w-full items-center justify-center rounded-lg text-xs font-semibold transition ${
-                    isSelected
-                      ? "bg-teal-700 font-bold text-white shadow-xs"
-                      : isToday
-                        ? "border border-teal-500 bg-teal-50 font-bold text-teal-800"
-                        : "text-slate-700 hover:bg-slate-100"
+                    isPast
+                      ? "cursor-not-allowed text-slate-300"
+                      : isSelected
+                        ? "bg-teal-700 font-bold text-white shadow-xs"
+                        : isToday
+                          ? "border border-teal-500 bg-teal-50 font-bold text-teal-800"
+                          : "text-slate-700 hover:bg-slate-100"
                   }`}
                 >
                   {toPersianDigits(day)}

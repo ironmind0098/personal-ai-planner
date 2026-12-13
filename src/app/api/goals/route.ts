@@ -2,6 +2,7 @@ import { and, asc, desc, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { db, goals, tasks } from "@/db";
+import { getLocalDateString } from "@/lib/ai/tools";
 import { getCurrentAuth } from "@/lib/auth";
 
 const createGoalSchema = z.object({
@@ -103,6 +104,16 @@ export async function POST(request: Request) {
         },
         { status: 400 }
       );
+    }
+
+    if (parsed.data.targetDate) {
+      const today = getLocalDateString(auth.user.timezone || "Asia/Tehran");
+      if (parsed.data.targetDate < today) {
+        return NextResponse.json(
+          { error: "تاریخ هدف نمی‌تواند قبل از امروز باشد." },
+          { status: 400 }
+        );
+      }
     }
 
     let validParentId: string | null = null;
