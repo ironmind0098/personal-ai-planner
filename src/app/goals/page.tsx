@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
+import { JalaliDatePicker } from "@/components/JalaliDatePicker";
 import {
   formatJalaliDayMonth,
   formatJalaliShort,
@@ -399,13 +400,12 @@ export default function GoalsPage() {
 
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-700">
-                تاریخ هدف / ددلاین (اختیاری)
+                تاریخ هدف / ددلاین شمسی (اختیاری)
               </label>
-              <input
-                type="date"
+              <JalaliDatePicker
                 value={targetDate}
-                onChange={(e) => setTargetDate(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs focus:border-teal-600 focus:bg-white focus:outline-none"
+                onChange={setTargetDate}
+                placeholder="انتخاب تاریخ شمسی (مثلاً پایان ماه یا سال)"
               />
             </div>
 
