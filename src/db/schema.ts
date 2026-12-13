@@ -194,6 +194,7 @@ export const tasks = pgTable(
     startTime: time("start_time"),
     estimatedMinutes: integer("estimated_minutes").notNull(),
     energyLevel: energyLevelEnum("energy_level").notNull().default("medium"),
+    isFixed: boolean("is_fixed").notNull().default(false),
     status: taskStatusEnum("status").notNull().default("pending"),
     postponeCount: integer("postpone_count").notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true })

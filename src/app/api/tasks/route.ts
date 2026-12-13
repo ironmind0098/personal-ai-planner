@@ -14,6 +14,7 @@ const createTaskSchema = z.object({
     .optional(),
   estimatedMinutes: z.number().int().min(5).max(480).default(30),
   energyLevel: z.enum(["low", "medium", "high"]).default("medium"),
+  isFixed: z.boolean().default(false),
   goalId: z.string().uuid().nullable().optional(),
 });
 
@@ -49,6 +50,7 @@ export async function POST(request: Request) {
         startTime: parsed.data.startTime ?? null,
         estimatedMinutes: parsed.data.estimatedMinutes,
         energyLevel: parsed.data.energyLevel,
+        isFixed: parsed.data.isFixed,
         status: "pending",
         postponeCount: 0,
       })

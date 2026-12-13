@@ -5,12 +5,16 @@ import {
   ArrowRight,
   BatteryCharging,
   CalendarClock,
+  CalendarDays,
+  CalendarPlus,
   Check,
   Clock,
+  List,
   Loader2,
   LogOut,
   Mic,
   Moon,
+  Pin,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -26,6 +30,8 @@ import {
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { DayTimeline } from "@/components/DayTimeline";
+import { downloadIcsFile } from "@/lib/calendar-export";
 import { DEFAULT_AGENT_GREETING } from "@/lib/defaults";
 import {
   formatJalaliFull,
@@ -42,12 +48,24 @@ interface TodayTask {
   startTime: string | null;
   estimatedMinutes: number;
   energyLevel: "low" | "medium" | "high";
+  isFixed?: boolean;
   status: "pending" | "done" | "postponed" | "dropped";
   postponeCount: number;
 }
 
+interface WeekDayItem {
+  iso: string;
+  weekdayShort: string;
+  jalaliDay: number;
+  isToday: boolean;
+  pendingCount: number;
+  doneCount: number;
+  fixedCount: number;
+}
+
 interface TodayData {
   date: string;
+  selectedDate: string;
   tomorrowDate: string;
   currentTime: string;
   tenant: { id: string; name: string } | null;
@@ -55,6 +73,9 @@ interface TodayData {
     id: string;
     name: string;
     timezone: string;
+    preferences?: {
+      peak_energy_hours?: string[];
+    };
   };
   stats: {
     energyScore: number | null;
@@ -64,8 +85,8 @@ interface TodayData {
     activeGoalsCount: number;
   };
   activeGoals: Array<{ id: string; title: string }>;
+  weekDays: WeekDayItem[];
   tasks: TodayTask[];
-  tomorrowTasks: TodayTask[];
   chatMessages: ChatMessage[];
 }
 
@@ -124,7 +145,8 @@ export function TodayWorkspace() {
   const [loading, setLoading] = useState(true);
   const [dbError, setDbError] = useState<string | null>(null);
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
-  const [dayTab, setDayTab] = useState<"today" | "tomorrow">("today");
+  const [selectedDate, setSelectedDate] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<"list" | "timeline">("list");
 
   // Quick manual add task state
   const [showAddTask, setShowAddTask] = useState(false);
@@ -134,6 +156,7 @@ export function TodayWorkspace() {
     useState<TodayTask["energyLevel"]>("medium");
   const [newTaskStartTime, setNewTaskStartTime] = useState("");
   const [newTaskGoalId, setNewTaskGoalId] = useState("");
+  const [newTaskIsFixed, setNewTaskIsFixed] = useState(false);
   const [creatingTask, setCreatingTask] = useState(false);
 
   const [messages, setMessages] = useState<ChatMessage[]>([
@@ -169,36 +192,51 @@ export function TodayWorkspace() {
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const handledQueryPromptRef = useRef(false);
 
-  const fetchToday = useCallback(async () => {
-    try {
-      const res = await fetch("/api/today", { cache: "no-store" });
-      if (res.status === 401) {
-        router.push("/login");
-        return;
+  const fetchToday = useCallback(
+    async (dateOverride?: string | null) => {
+      try {
+        const targetDate = dateOverride !== undefined ? dateOverride : selectedDate;
+        const url = targetDate
+          ? `/api/today?date=${encodeURIComponent(targetDate)}`
+          : "/api/today";
+        const res = await fetch(url, { cache: "no-store" });
+        if (res.status === 401) {
+          router.push("/login");
+          return;
+        }
+        const data = await res.json();
+        if (!res.ok) {
+          setDbError(data.error || "خطا در دریافت اطلاعات امروز");
+          return;
+        }
+        setDbError(null);
+        setToday(data);
+        if (!selectedDate && data.selectedDate) {
+          setSelectedDate(data.selectedDate);
+        }
+        if (
+          !chatHydrated &&
+          Array.isArray(data.chatMessages) &&
+          data.chatMessages.length > 0
+        ) {
+          setMessages(data.chatMessages);
+          setChatHydrated(true);
+        } else if (!chatHydrated) {
+          setChatHydrated(true);
+        }
+      } catch {
+        setDbError("امکان برقراری ارتباط با سرور وجود ندارد.");
+      } finally {
+        setLoading(false);
       }
-      const data = await res.json();
-      if (!res.ok) {
-        setDbError(data.error || "خطا در دریافت اطلاعات امروز");
-        return;
-      }
-      setDbError(null);
-      setToday(data);
-      if (
-        !chatHydrated &&
-        Array.isArray(data.chatMessages) &&
-        data.chatMessages.length > 0
-      ) {
-        setMessages(data.chatMessages);
-        setChatHydrated(true);
-      } else if (!chatHydrated) {
-        setChatHydrated(true);
-      }
-    } catch {
-      setDbError("امکان برقراری ارتباط با سرور وجود ندارد.");
-    } finally {
-      setLoading(false);
-    }
-  }, [chatHydrated, router]);
+    },
+    [chatHydrated, router, selectedDate]
+  );
+
+  const handleSelectWeekDay = (isoDate: string) => {
+    setSelectedDate(isoDate);
+    void fetchToday(isoDate);
+  };
 
   const handleClearTodayChat = async () => {
     const res = await fetch("/api/chat", { method: "DELETE" });
@@ -218,8 +256,7 @@ export function TodayWorkspace() {
     if (!newTaskTitle.trim() || creatingTask) return;
     setCreatingTask(true);
     try {
-      const targetDate =
-        dayTab === "tomorrow" ? today?.tomorrowDate : today?.date;
+      const targetDate = selectedDate ?? today?.date;
       const res = await fetch("/api/tasks", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -229,6 +266,7 @@ export function TodayWorkspace() {
           startTime: newTaskStartTime.trim() || null,
           estimatedMinutes: newTaskMinutes,
           energyLevel: newTaskEnergy,
+          isFixed: newTaskIsFixed,
           goalId: newTaskGoalId || null,
         }),
       });
@@ -238,8 +276,9 @@ export function TodayWorkspace() {
         setNewTaskMinutes(30);
         setNewTaskEnergy("medium");
         setNewTaskGoalId("");
+        setNewTaskIsFixed(false);
         setShowAddTask(false);
-        await fetchToday();
+        await fetchToday(targetDate);
       }
     } finally {
       setCreatingTask(false);
@@ -617,18 +656,14 @@ export function TodayWorkspace() {
     void sendMessageToAgent(promptText);
   };
 
-  const pendingTasks =
-    today?.tasks.filter((t) => t.status === "pending") ?? [];
-  const doneTasks = today?.tasks.filter((t) => t.status === "done") ?? [];
-  const tomorrowPendingTasks =
-    today?.tomorrowTasks?.filter((t) => t.status !== "done" && t.status !== "dropped") ??
-    [];
-  const tomorrowDoneTasks =
-    today?.tomorrowTasks?.filter((t) => t.status === "done") ?? [];
+  const isViewingToday =
+    !selectedDate || !today?.date || selectedDate === today.date;
 
   const visiblePending =
-    dayTab === "today" ? pendingTasks : tomorrowPendingTasks;
-  const visibleDone = dayTab === "today" ? doneTasks : tomorrowDoneTasks;
+    today?.tasks.filter(
+      (t) => t.status === "pending" || t.status === "postponed"
+    ) ?? [];
+  const visibleDone = today?.tasks.filter((t) => t.status === "done") ?? [];
 
   return (
     <div className="flex flex-col">
@@ -741,51 +776,121 @@ export function TodayWorkspace() {
           </div>
         ) : null}
 
-        {/* Today / Tomorrow Tasks Section */}
+        {/* 7-Day Shamsi Week Strip + List/Timeline Switcher */}
         <section className="space-y-3">
+          {/* Week Strip */}
+          {today?.weekDays && today.weekDays.length > 0 ? (
+            <div className="grid grid-cols-7 gap-1 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-2xs">
+              {today.weekDays.map((day) => {
+                const isSelected =
+                  (selectedDate ?? today.date) === day.iso;
+                return (
+                  <button
+                    key={day.iso}
+                    type="button"
+                    onClick={() => handleSelectWeekDay(day.iso)}
+                    className={`flex flex-col items-center rounded-xl py-1.5 transition ${
+                      isSelected
+                        ? "bg-teal-700 text-white shadow-xs"
+                        : day.isToday
+                          ? "bg-teal-50 text-teal-900"
+                          : "text-slate-600 hover:bg-slate-100"
+                    }`}
+                  >
+                    <span className="text-[10px] font-medium opacity-80">
+                      {day.weekdayShort}
+                    </span>
+                    <span className="mt-0.5 text-xs font-extrabold">
+                      {toPersianDigits(day.jalaliDay)}
+                    </span>
+                    <span className="mt-1 flex items-center gap-0.5">
+                      {day.pendingCount > 0 ? (
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            isSelected ? "bg-amber-300" : "bg-teal-500"
+                          }`}
+                        />
+                      ) : day.doneCount > 0 ? (
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            isSelected ? "bg-emerald-300" : "bg-emerald-500"
+                          }`}
+                        />
+                      ) : (
+                        <span className="h-1.5 w-1.5 rounded-full bg-transparent" />
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+
           <div className="flex items-center justify-between gap-2">
+            {/* List / Timeline Switcher */}
             <div className="flex items-center gap-1 rounded-xl bg-slate-200/70 p-1">
               <button
                 type="button"
-                onClick={() => setDayTab("today")}
-                className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
-                  dayTab === "today"
+                onClick={() => setViewMode("list")}
+                className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
+                  viewMode === "list"
                     ? "bg-white text-slate-900 shadow-xs"
                     : "text-slate-600 hover:text-slate-900"
                 }`}
               >
-                امروز ({toPersianDigits(pendingTasks.length)})
+                <List className="h-3.5 w-3.5" />
+                <span>لیست</span>
               </button>
               <button
                 type="button"
-                onClick={() => setDayTab("tomorrow")}
-                className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
-                  dayTab === "tomorrow"
+                onClick={() => setViewMode("timeline")}
+                className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
+                  viewMode === "timeline"
                     ? "bg-white text-slate-900 shadow-xs"
                     : "text-slate-600 hover:text-slate-900"
                 }`}
               >
-                فردا ({toPersianDigits(tomorrowPendingTasks.length)})
+                <CalendarDays className="h-3.5 w-3.5" />
+                <span>تایم‌لاین</span>
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setShowAddTask((v) => !v)}
-              className="flex items-center gap-1 rounded-xl border border-teal-200 bg-teal-50 px-2.5 py-1.5 text-xs font-bold text-teal-800 transition hover:bg-teal-100 active:scale-95"
-            >
-              {showAddTask ? (
-                <>
-                  <X className="h-3.5 w-3.5" />
-                  <span>بستن</span>
-                </>
-              ) : (
-                <>
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>کار جدید</span>
-                </>
-              )}
-            </button>
+            <div className="flex items-center gap-1.5">
+              {visiblePending.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadIcsFile(
+                      visiblePending,
+                      `hamrah-${selectedDate ?? today?.date ?? "plan"}.ics`
+                    )
+                  }
+                  title="افزودن کل برنامه این روز به تقویم آیفون یا گوگل"
+                  className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-slate-50 active:scale-95"
+                >
+                  <CalendarPlus className="h-3.5 w-3.5 text-teal-700" />
+                  <span>تقویم</span>
+                </button>
+              ) : null}
+
+              <button
+                type="button"
+                onClick={() => setShowAddTask((v) => !v)}
+                className="flex items-center gap-1 rounded-xl border border-teal-200 bg-teal-50 px-2.5 py-1.5 text-xs font-bold text-teal-800 transition hover:bg-teal-100 active:scale-95"
+              >
+                {showAddTask ? (
+                  <>
+                    <X className="h-3.5 w-3.5" />
+                    <span>بستن</span>
+                  </>
+                ) : (
+                  <>
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>کار جدید</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
 
           {showAddTask ? (
@@ -794,14 +899,17 @@ export function TodayWorkspace() {
               className="space-y-2.5 rounded-2xl border border-teal-200 bg-white p-3.5 shadow-xs"
             >
               <p className="text-xs font-bold text-slate-800">
-                افزودن سریع کار برای {dayTab === "today" ? "امروز" : "فردا"}
+                افزودن سریع کار برای{" "}
+                {selectedDate
+                  ? formatJalaliFull(selectedDate)
+                  : "امروز"}
               </p>
               <input
                 type="text"
                 required
                 value={newTaskTitle}
                 onChange={(e) => setNewTaskTitle(e.target.value)}
-                placeholder="عنوان کار (مثلاً: مرور گزارش فروش)"
+                placeholder="عنوان کار یا قرار (مثلاً: جلسه با تیم ساعت ۱۴)"
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs focus:border-teal-600 focus:bg-white focus:outline-none"
               />
               <div className="grid grid-cols-3 gap-2">
@@ -834,6 +942,16 @@ export function TodayWorkspace() {
                   className="rounded-xl border border-slate-200 bg-slate-50 px-2 py-2 text-xs"
                 />
               </div>
+              <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-indigo-100 bg-indigo-50/60 px-3 py-2 text-xs font-semibold text-indigo-900">
+                <input
+                  type="checkbox"
+                  checked={newTaskIsFixed}
+                  onChange={(e) => setNewTaskIsFixed(e.target.checked)}
+                  className="h-4 w-4 accent-indigo-600"
+                />
+                <Pin className="h-3.5 w-3.5 text-indigo-600" />
+                <span>قرار ثابت / جلسه (در بازچینی جابه‌جا نشود)</span>
+              </label>
               {today?.activeGoals && today.activeGoals.length > 0 ? (
                 <select
                   value={newTaskGoalId}
@@ -858,14 +976,14 @@ export function TodayWorkspace() {
             </form>
           ) : null}
 
-          {/* Replan Button (only on Today tab) */}
-          {dayTab === "today" ? (
+          {/* Replan Button (only when viewing Today) */}
+          {isViewingToday ? (
             <button
               type="button"
               disabled={sending}
               onClick={() =>
                 triggerQuickPrompt(
-                  "برنامه‌ام به هم خورد! لطفاً بدون سرزنش و از همین لحظه، بر اساس ساعت فعلی، زمان باقی‌مانده و انرژیم برنامه امروز رو سبک و واقعی دوباره بچین."
+                  "برنامه‌ام به هم خورد! لطفاً بدون سرزنش و از همین لحظه، بر اساس ساعت فعلی، زمان باقی‌مانده و انرژیم برنامه امروز رو سبک و واقعی دوباره بچین (قرارهای ثابت رو حفظ کن)."
                 )
               }
               className="flex w-full items-center justify-center gap-2 rounded-2xl border border-rose-200 bg-rose-50/80 px-4 py-3 text-xs font-bold text-rose-800 transition hover:bg-rose-100/80 active:scale-[0.99] disabled:opacity-50"
@@ -880,17 +998,23 @@ export function TodayWorkspace() {
               <Loader2 className="h-4 w-4 animate-spin text-teal-700" />
               <span>در حال دریافت برنامه...</span>
             </div>
+          ) : viewMode === "timeline" ? (
+            <DayTimeline
+              tasks={today?.tasks ?? []}
+              isToday={isViewingToday}
+              currentTime={today?.currentTime ?? "09:00"}
+              peakEnergyHours={today?.user?.preferences?.peak_energy_hours}
+              busyTaskId={busyTaskId}
+              onMarkDone={(taskId) => void handleTaskAction(taskId, "done")}
+            />
           ) : visiblePending.length === 0 && visibleDone.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-6 text-center">
               <p className="text-sm font-semibold text-slate-700">
-                {dayTab === "today"
-                  ? "هنوز کاری برای امروز ثبت نشده است"
-                  : "هنوز کاری برای فردا ثبت نشده است"}
+                هنوز کاری برای این روز ثبت نشده است
               </p>
               <p className="mt-1 text-xs text-slate-500">
-                {dayTab === "today"
-                  ? "دکمه «کار جدید» یا «شروع روز / چک‌این صبح» را بزنید تا برنامه‌تان چیده شود."
-                  : "کارهایی که به فردا منتقل کنید یا دستی بسازید اینجا نمایش داده می‌شوند."}
+                دکمه «کار جدید» را بزن یا با ویس به دستیار بگو برنامه‌ات را
+                بچیند.
               </p>
             </div>
           ) : (
@@ -900,18 +1024,47 @@ export function TodayWorkspace() {
                 return (
                   <article
                     key={task.id}
-                    className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs"
+                    className={`rounded-2xl border bg-white p-3.5 shadow-xs ${
+                      task.isFixed
+                        ? "border-indigo-200/90"
+                        : "border-slate-200"
+                    }`}
                   >
-                    <div className="space-y-1.5">
-                      <h3 className="text-sm font-bold text-slate-900">
-                        {task.title}
-                      </h3>
-                      {task.goalTitle ? (
-                        <p className="flex items-center gap-1 text-xs text-slate-500">
-                          <Target className="h-3.5 w-3.5 shrink-0 text-teal-600" />
-                          <span>{task.goalTitle}</span>
-                        </p>
-                      ) : null}
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {task.isFixed ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-700">
+                              <Pin className="h-3 w-3" />
+                              قرار ثابت
+                            </span>
+                          ) : null}
+                          <h3 className="text-sm font-bold text-slate-900">
+                            {task.title}
+                          </h3>
+                        </div>
+                        {task.goalTitle ? (
+                          <p className="flex items-center gap-1 text-xs text-slate-500">
+                            <Target className="h-3.5 w-3.5 shrink-0 text-teal-600" />
+                            <span>{task.goalTitle}</span>
+                          </p>
+                        ) : null}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          downloadIcsFile(
+                            [task],
+                            `task-${task.scheduledDate}.ics`
+                          )
+                        }
+                        aria-label="افزودن به تقویم گوشی"
+                        title="افزودن به تقویم آیفون یا گوگل"
+                        className="shrink-0 rounded-xl border border-slate-200 bg-slate-50 p-1.5 text-slate-500 transition hover:bg-teal-50 hover:text-teal-700"
+                      >
+                        <CalendarPlus className="h-4 w-4" />
+                      </button>
                     </div>
 
                     <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px] font-medium">
@@ -945,7 +1098,7 @@ export function TodayWorkspace() {
                         <Check className="h-3.5 w-3.5" />
                         <span>انجام شد ✓</span>
                       </button>
-                      {dayTab === "today" ? (
+                      {isViewingToday ? (
                         <button
                           type="button"
                           disabled={isBusy}

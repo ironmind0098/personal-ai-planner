@@ -1,16 +1,22 @@
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, gte, lte } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { chatMessages, dailyLogs, db, goals, tasks, tenants } from "@/db";
 import { getLocalDateString, getLocalTimeString } from "@/lib/ai/tools";
 import { getCurrentAuth } from "@/lib/auth";
+import {
+  getJalaliWeekdayIndex,
+  gregorianIsoToJalali,
+} from "@/lib/jalali";
 
-function addOneDay(dateStr: string): string {
+const WEEKDAY_SHORT_FA = ["ش", "ی", "د", "س", "چ", "پ", "ج"];
+
+function shiftIsoDate(dateStr: string, days: number): string {
   const [y, m, d] = dateStr.split("-").map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d + 1));
+  const dt = new Date(Date.UTC(y, m - 1, d + days, 12, 0, 0));
   return dt.toISOString().slice(0, 10);
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     const auth = await getCurrentAuth();
     if (!auth) {
@@ -21,6 +27,8 @@ export async function GET() {
     }
 
     const { userId, tenantId, user } = auth;
+    const { searchParams } = new URL(request.url);
+    const requestedDate = searchParams.get("date");
 
     const [tenantRow] = await db
       .select({
@@ -34,10 +42,29 @@ export async function GET() {
 
     const timezone = user.timezone || "Asia/Tehran";
     const todayDate = getLocalDateString(timezone);
-    const tomorrowDate = addOneDay(todayDate);
+    const tomorrowDate = shiftIsoDate(todayDate, 1);
     const currentTime = getLocalTimeString(timezone);
 
-    const [activeGoals, todayTasks, tomorrowTasks, todayLogRows, todayChat] =
+    const selectedDate =
+      requestedDate && /^\d{4}-\d{2}-\d{2}$/.test(requestedDate)
+        ? requestedDate
+        : todayDate;
+
+    // Build current Persian week (Saturday -> Friday) around todayDate
+    const todayJ = gregorianIsoToJalali(todayDate);
+    const todayWeekdayIdx = getJalaliWeekdayIndex(
+      todayJ.jy,
+      todayJ.jm,
+      todayJ.jd
+    ); // 0=Sat .. 6=Fri
+    const weekStartIso = shiftIsoDate(todayDate, -todayWeekdayIdx);
+    const weekEndIso = shiftIsoDate(weekStartIso, 6);
+
+    // Ensure selectedDate is included in query range
+    const rangeStart = selectedDate < weekStartIso ? selectedDate : weekStartIso;
+    const rangeEnd = selectedDate > weekEndIso ? selectedDate : weekEndIso;
+
+    const [activeGoals, rangeTasks, todayLogRows, todayChat] =
       await Promise.all([
         db
           .select()
@@ -48,14 +75,11 @@ export async function GET() {
           .select()
           .from(tasks)
           .where(
-            and(eq(tasks.userId, userId), eq(tasks.scheduledDate, todayDate))
-          )
-          .orderBy(asc(tasks.startTime), asc(tasks.createdAt)),
-        db
-          .select()
-          .from(tasks)
-          .where(
-            and(eq(tasks.userId, userId), eq(tasks.scheduledDate, tomorrowDate))
+            and(
+              eq(tasks.userId, userId),
+              gte(tasks.scheduledDate, rangeStart),
+              lte(tasks.scheduledDate, rangeEnd)
+            )
           )
           .orderBy(asc(tasks.startTime), asc(tasks.createdAt)),
         db
@@ -80,20 +104,46 @@ export async function GET() {
 
     const goalMap = new Map(activeGoals.map((g) => [g.id, g.title]));
 
-    const enrich = (list: typeof todayTasks) =>
+    const enrich = (list: typeof rangeTasks) =>
       list.map((t) => ({
         ...t,
         goalTitle: t.goalId ? (goalMap.get(t.goalId) ?? null) : null,
       }));
 
-    const enrichedTodayTasks = enrich(todayTasks);
-    const enrichedTomorrowTasks = enrich(tomorrowTasks);
+    const selectedTasks = enrich(
+      rangeTasks.filter((t) => t.scheduledDate === selectedDate)
+    );
+    const todayTasks = rangeTasks.filter((t) => t.scheduledDate === todayDate);
 
-    const plannedPendingMinutes = enrichedTodayTasks
+    // Build 7-day Persian week strip metadata
+    const weekDays = Array.from({ length: 7 }).map((_, idx) => {
+      const iso = shiftIsoDate(weekStartIso, idx);
+      const j = gregorianIsoToJalali(iso);
+      const dayTasks = rangeTasks.filter((t) => t.scheduledDate === iso);
+      const pendingCount = dayTasks.filter(
+        (t) => t.status === "pending" || t.status === "postponed"
+      ).length;
+      const doneCount = dayTasks.filter((t) => t.status === "done").length;
+      const fixedCount = dayTasks.filter(
+        (t) => t.isFixed && t.status !== "dropped"
+      ).length;
+
+      return {
+        iso,
+        weekdayShort: WEEKDAY_SHORT_FA[idx],
+        jalaliDay: j.jd,
+        isToday: iso === todayDate,
+        pendingCount,
+        doneCount,
+        fixedCount,
+      };
+    });
+
+    const plannedPendingMinutes = todayTasks
       .filter((t) => t.status === "pending")
       .reduce((acc, t) => acc + t.estimatedMinutes, 0);
 
-    const doneMinutes = enrichedTodayTasks
+    const doneMinutes = todayTasks
       .filter((t) => t.status === "done")
       .reduce((acc, t) => acc + t.estimatedMinutes, 0);
 
@@ -103,6 +153,7 @@ export async function GET() {
 
     return NextResponse.json({
       date: todayDate,
+      selectedDate,
       tomorrowDate,
       currentTime,
       tenant: tenantRow ?? null,
@@ -122,8 +173,8 @@ export async function GET() {
         activeGoalsCount: activeGoals.length,
       },
       activeGoals: activeGoals.map((g) => ({ id: g.id, title: g.title })),
-      tasks: enrichedTodayTasks,
-      tomorrowTasks: enrichedTomorrowTasks,
+      weekDays,
+      tasks: selectedTasks,
       chatMessages: todayChat.map((m) => ({
         id: m.id,
         role: m.role,

@@ -165,6 +165,11 @@ export const agentToolDeclarations: FunctionDeclaration[] = [
                 enum: ["low", "medium", "high"],
                 description: "میزان انرژی مورد نیاز برای این کار.",
               },
+              is_fixed: {
+                type: Type.BOOLEAN,
+                description:
+                  "آیا این کار یک قرار/جلسه/کلاس با ساعت ثابت و غیرقابل جابه‌جایی در بازچینی است؟ (پیش‌فرض false).",
+              },
               status: {
                 type: Type.STRING,
                 enum: ["pending", "done", "postponed", "dropped"],
@@ -355,6 +360,7 @@ const taskMutationItemSchema = z.object({
   start_time: z.string().regex(timeRegex).nullable().optional(),
   estimated_minutes: z.number().int().positive().optional(),
   energy_level: z.enum(["low", "medium", "high"]).optional(),
+  is_fixed: z.boolean().optional(),
   status: z.enum(["pending", "done", "postponed", "dropped"]).optional(),
 });
 
@@ -663,6 +669,7 @@ async function handleCreateOrUpdateTasks(
           ...(item.energy_level !== undefined
             ? { energyLevel: item.energy_level }
             : {}),
+          ...(item.is_fixed !== undefined ? { isFixed: item.is_fixed } : {}),
           ...(item.status !== undefined ? { status: item.status } : {}),
           ...(isPostponing
             ? { postponeCount: sql`${tasks.postponeCount} + 1` }
@@ -691,6 +698,7 @@ async function handleCreateOrUpdateTasks(
           startTime: item.start_time ?? null,
           estimatedMinutes: item.estimated_minutes,
           energyLevel: item.energy_level ?? "medium",
+          isFixed: item.is_fixed ?? false,
           status: item.status ?? "pending",
           postponeCount: item.status === "postponed" ? 1 : 0,
         })
@@ -763,16 +771,20 @@ async function handleReplanToday(
   }
 
   const droppedTasks: Array<typeof tasks.$inferSelect> = [];
+  const fixedKeptTasks: Array<typeof tasks.$inferSelect> = [];
   const candidateTasks: Array<typeof tasks.$inferSelect> = [];
 
   for (const task of pendingTasks) {
-    if (dropSet.has(task.id)) {
+    if (dropSet.has(task.id) && !task.isFixed) {
       const [dropped] = await db
         .update(tasks)
         .set({ status: "dropped" })
         .where(and(eq(tasks.id, task.id), eq(tasks.userId, ctx.userId)))
         .returning();
       if (dropped) droppedTasks.push(dropped);
+    } else if (task.isFixed && task.startTime) {
+      // Fixed events (meetings/classes/appointments) are NEVER shifted or moved
+      fixedKeptTasks.push(task);
     } else {
       candidateTasks.push(task);
     }
@@ -828,17 +840,51 @@ async function handleReplanToday(
   const keptForToday: Array<typeof tasks.$inferSelect> = [];
   const movedToTomorrow: Array<typeof tasks.$inferSelect> = [];
 
-  let usedMinutes = 0;
-  let cursorMinutes = parseTimeToMinutes(currentTime);
+  // Build busy intervals from fixed events so flexible tasks slot cleanly around them
+  const nowStartMin = parseTimeToMinutes(currentTime);
+  const dayEndMin = 23 * 60 + 30;
   const bufferMinutes = 10;
 
-  for (const { task } of scored) {
-    const fitsTime =
-      usedMinutes + task.estimatedMinutes <= args.remaining_available_minutes;
-    const fitsDay = cursorMinutes + task.estimatedMinutes <= 23 * 60 + 30;
+  const busyIntervals = fixedKeptTasks
+    .map((t) => {
+      const s = parseTimeToMinutes(t.startTime!);
+      const e = Math.min(dayEndMin, s + t.estimatedMinutes);
+      return { start: s, end: e };
+    })
+    .filter((iv) => iv.end > nowStartMin)
+    .sort((a, b) => a.start - b.start);
 
-    if (fitsTime && fitsDay) {
-      const newStartTime = formatMinutesToTime(cursorMinutes);
+  const findNextFreeSlot = (
+    fromMin: number,
+    durationMin: number
+  ): number | null => {
+    let cursor = fromMin;
+    for (const busy of busyIntervals) {
+      if (cursor + durationMin <= busy.start) {
+        return cursor;
+      }
+      if (cursor < busy.end + bufferMinutes) {
+        cursor = busy.end + bufferMinutes;
+      }
+    }
+    if (cursor + durationMin <= dayEndMin) {
+      return cursor;
+    }
+    return null;
+  };
+
+  let usedMinutes = 0;
+  let cursorMinutes = nowStartMin;
+
+  for (const { task } of scored) {
+    const fitsBudget =
+      usedMinutes + task.estimatedMinutes <= args.remaining_available_minutes;
+    const slotStart = fitsBudget
+      ? findNextFreeSlot(cursorMinutes, task.estimatedMinutes)
+      : null;
+
+    if (fitsBudget && slotStart !== null) {
+      const newStartTime = formatMinutesToTime(slotStart);
       const [updatedTask] = await db
         .update(tasks)
         .set({
@@ -851,7 +897,7 @@ async function handleReplanToday(
 
       if (updatedTask) keptForToday.push(updatedTask);
       usedMinutes += task.estimatedMinutes;
-      cursorMinutes += task.estimatedMinutes + bufferMinutes;
+      cursorMinutes = slotStart + task.estimatedMinutes + bufferMinutes;
     } else {
       const [postponedTask] = await db
         .update(tasks)
@@ -889,7 +935,11 @@ async function handleReplanToday(
     );
   }
 
-  const summary = `بازچینی از ساعت ${formatPersianTime(currentTime)}: ${toPersianDigits(keptForToday.length)} کار برای امروز زمان‌بندی شد (${toPersianDigits(usedMinutes)} دقیقه)، ${toPersianDigits(movedToTomorrow.length)} کار به فردا منتقل شد${droppedTasks.length > 0 ? ` و ${toPersianDigits(droppedTasks.length)} کار حذف شد` : ""}.`;
+  const fixedNote =
+    fixedKeptTasks.length > 0
+      ? ` (${toPersianDigits(fixedKeptTasks.length)} قرار ثابت حفظ شد)`
+      : "";
+  const summary = `بازچینی از ساعت ${formatPersianTime(currentTime)}: ${toPersianDigits(keptForToday.length)} کار انعطاف‌پذیر چیده شد (${toPersianDigits(usedMinutes)} دقیقه)${fixedNote}، ${toPersianDigits(movedToTomorrow.length)} کار به فردا منتقل شد${droppedTasks.length > 0 ? ` و ${toPersianDigits(droppedTasks.length)} کار حذف شد` : ""}.`;
 
   return {
     ok: true,
@@ -899,6 +949,7 @@ async function handleReplanToday(
       effective_energy: effectiveEnergy,
       remaining_available_minutes: args.remaining_available_minutes,
       used_minutes: usedMinutes,
+      fixed_kept: fixedKeptTasks,
       kept_for_today: keptForToday,
       moved_to_tomorrow: movedToTomorrow,
       dropped: droppedTasks,
